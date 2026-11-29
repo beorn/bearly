@@ -7,7 +7,7 @@ triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keep
 argument-hint: "[decide <question> | unstuck <problem> | audit <topic> | <problem to reframe>]"
 benefits-from: [recall, arch, tent, gbrain]
 escalate-to:
-  { arch: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
+  { spec: "reframing reveals a missing abstraction, layer boundary or a design decision to ratify", silvery: "root cause is in the rendering pipeline design" }
 ---
 
 # /big - Think Before Building
