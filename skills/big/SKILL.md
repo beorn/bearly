@@ -1,24 +1,32 @@
 ---
 name: big
 effort: max
-description: "Route structural reframing, decision option analysis, and stuck-work research through distinct branches."
+description: "Route structural reframing, decision option analysis, stuck-work research, and the context audit before design through distinct branches."
 # prettier-ignore
-triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keeps breaking", "complete staff work", "options", "analysis", "decision", "tradeoffs", "compare", "which approach", "how should we", "stuck", "fresh perspective", "step back", "rethink", "going in circles", "each fix breaks something", "tried everything"]
-argument-hint: "[decide <question> | unstuck <problem> | <problem to reframe>]"
-benefits-from: [recall, tent, gbrain]
+triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keeps breaking", "complete staff work", "options", "analysis", "decision", "tradeoffs", "compare", "which approach", "how should we", "stuck", "fresh perspective", "step back", "rethink", "going in circles", "each fix breaks something", "tried everything", "context", "expand", "prior art", "review-before-design", "have you reviewed the API", "did you check existing primitives", "/prime", "$prime"]
+argument-hint: "[decide <question> | unstuck <problem> | audit <topic> | <problem to reframe>]"
+benefits-from: [recall, arch, tent, gbrain]
 escalate-to:
   { arch: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
 ---
 
-# /big - Reframe Before Fixing
+# /big - Think Before Building
 
-`/big` has three distinct branches: structural reframing, decision option analysis, and stuck-work research. It is not an LLM tool. Choose the branch before following a protocol.
+`/big` has four distinct branches: structural reframing, decision option analysis, stuck-work research, and the
+context audit before design. It is not an LLM tool. Choose the branch before following a protocol.
 
 ## Branch selection
 
-1. Explicit `/big decide <question>` reads [the decision protocol](references/decision.md) and returns its option matrix. Explicit `/big unstuck <problem>` reads [the unstuck protocol](references/unstuck.md) and returns its research packet. Bare `/big` runs the reframe loop below.
-2. Without an explicit command, select `decide` for unambiguous option-analysis intent and `unstuck` for unambiguous stuck-implementation intent. If both fit, ask which output the user needs before running either. Otherwise use the reframe loop.
-3. Start the user-facing answer with exactly `Branch: decide`, `Branch: unstuck`, or `Branch: reframe`, so the chosen protocol is visible.
+1. Explicit `/prime <topic>` is an alias for `/big audit <topic>`. Explicit `/big decide <question>` reads [the decision protocol](references/decision.md) and returns its option
+   matrix. `/big unstuck <problem>` reads [the unstuck protocol](references/unstuck.md) and returns its research
+   packet. `/big audit <topic>` reads [the context audit](references/context-audit.md) and returns its evidence note.
+   Bare `/big` runs the reframe loop below.
+2. Without an explicit command, select `decide` for unambiguous option-analysis intent, `unstuck` for unambiguous
+   stuck-implementation intent, and `audit` when the question is *"does this already exist, and what does it
+   constrain?"* before a new interface, type, primitive or redesign. If two fit, ask which output is needed before
+   running either. Otherwise use the reframe loop.
+3. Start the user-facing answer with exactly `Branch: decide`, `Branch: unstuck`, `Branch: audit`, or
+   `Branch: reframe`, so the chosen protocol is visible.
 
 ## Resolver
 
@@ -27,28 +35,35 @@ escalate-to:
 - [[#Branch selection]] - select one output protocol before work.
 - [[#Operating Loop]] - the required reframe loop for the reframe branch.
 - [[#Final Shape]] - the required synthesis format for the reframe branch.
-- [[../agent-system/references/resolver|resolver quality plateau]] - use when this reframe changes routing or ownership.
+- [[../agent-system/references/resolver|resolver quality plateau]] - use when this change alters routing or ownership.
 
 ### By Intent
 
 - [[#Fan Out]] - use when many hypotheses can be checked independently.
 - [[#External Review]] - use before trusting your own frame.
+- [[#Context Audit]] - use before designing on a surface you have not audited.
 - [Decision protocol](references/decision.md) - read for the `decide` branch.
 - [Unstuck protocol](references/unstuck.md) - read for the `unstuck` branch.
+- [Context audit](references/context-audit.md) - read for the `audit` branch.
 - [[#Reframe Vs Unstuck]] - use when choosing between design reframe and implementation unsticking.
 
 ## Problem
 
 $ARGUMENTS
 
-For the reframe branch, if no arguments are supplied, infer the problem from the recent conversation: what kept breaking, what felt fragile, or what the user just rejected. Do not ask what to think about.
+For the reframe branch, if no arguments are supplied, infer the problem from the recent conversation: what kept
+breaking, what felt fragile, or what the user just rejected. Do not ask what to think about.
 
 ## Principles
 
 - Stop patching long enough to name the design that would make the bug impossible.
 - Generate hypotheses before exploring any single one. Breadth first, depth second.
-- Hypotheses are framings, not fixes: missing abstraction, wrong owner, missing invariant, wrong layer, deletion, inversion, composition, unification, lifecycle/API shape, prior art.
+- Hypotheses are framings, not fixes: missing abstraction, wrong owner, missing invariant, wrong layer, deletion,
+  inversion, composition, unification, lifecycle/API shape, prior art.
 - Ground every surviving hypothesis in code, command output, history, or a concrete external view.
+- **Audit the surface before designing on it.** Before inventing a primitive, inspect the existing API,
+  implementation, callers, accepted decisions and canonical design; the audit prevents rebuilding an existing
+  concept or designing from an unverified claim of absence.
 - End with action: DO the obvious low-risk work; ASK for architectural or product-direction calls.
 
 ## Operating Loop
@@ -65,7 +80,9 @@ Write 1-2 sentences for each:
 
 ### 2. Generate Round 1
 
-Write 10-20 numbered hypotheses before exploring any of them. Force breadth across these categories: missing abstraction, wrong ownership, missing invariant, unnecessary complexity/deletion, wrong layer, prior art, inverse design, composition, unification, and lifecycle/API shape.
+Write 10-20 numbered hypotheses before exploring any of them. Force breadth across these categories: missing
+abstraction, wrong ownership, missing invariant, unnecessary complexity/deletion, wrong layer, prior art, inverse
+design, composition, unification, and lifecycle/API shape.
 
 ### 3. Validate
 
@@ -77,7 +94,8 @@ For each hypothesis, spend 2-5 minutes:
 
 ### 4. External Review
 
-Get at least one outside view unless the user explicitly said not to or the tool is unavailable. Lead with symptoms, include full relevant files when possible, and ask discovery questions instead of confirmation questions.
+Get at least one outside view unless the user explicitly said not to or the tool is unavailable. Lead with
+symptoms, include full relevant files when possible, and ask discovery questions instead of confirmation questions.
 
 - `/pro` - design review with multiple legs and a judge.
 - `/ask` - quick prior art or second opinion.
@@ -88,18 +106,44 @@ For silvery/km/ag topics, include `/hh/docs/silvery-positioning-brief.md` in `/p
 
 ### 5. Synthesize
 
-Write 3-5 sentences: which hypotheses survived, what pattern they share, which new question appeared, and which frame now looks wrong or too small.
+Write 3-5 sentences: which hypotheses survived, what pattern they share, which new question appeared, and which
+frame now looks wrong or too small.
 
-Repeat one more generate -> validate -> synthesize round if no high-confidence `REFRAME` or `BROAD` option has emerged. Stop when the synthesis stops changing or a clear reframe wins.
+Repeat one more generate -> validate -> synthesize round if no high-confidence `REFRAME` or `BROAD` option has
+emerged. Stop when the synthesis stops changing or a clear reframe wins.
 
 ### 6. Act
 
 Classify outcomes:
 
-- DO now: narrow fix with tests, missing invariant, dead-code deletion, or a reframe bead with a strong first paragraph.
+- DO now: narrow fix with tests, missing invariant, dead-code deletion, or a reframe bead with a strong first
+  paragraph.
 - ASK: changes touching 3+ packages, public API/user behavior, product direction, or conflicts with in-flight work.
 
 Do not stall on ASK items when a low-risk DO item is already clear.
+
+## Context Audit
+
+Use the `audit` branch — [the context audit](references/context-audit.md) — before any new interface, type,
+primitive or public name, and before a redesign or rework of an existing system. Reading its guide and design docs
+and surveying real adoption **is** the audit. It also runs before a root-cause analysis or `docs/lessons/` entry
+about a system, before filing a foundational bead (silvery / arch / storage / km-core), and when the user asks
+*"have you reviewed the API?"*.
+
+Shape, in one paragraph: enumerate thirteen categories plus five free-form hypotheses with a distinguishing check
+each, gather evidence with the check that could refute it, then **write the context summary before proposing a
+design**. Stop gathering as **ready** or **blocked**; a blocked note has not passed the design gate. A ready result
+uses the audited primitives, or designs the demonstrated gap; a change to identity, storage or loading contracts,
+public API surface or the data model routes through `/arch` first. On hand-off, give each ADR, ruling or reviewed
+design its standing (draft, `@cto` GO, built) and call it input, never "decided".
+
+**Exemptions** — only absent explicit invocation or an architectural trigger: a single-file localized fix under
+about 30 lines with a clear cause; a mechanical rename or migration that preserves contracts (`/refactor migrate`);
+and reuse of a prior audit for the same decision with unchanged determining inputs. Reusing an audit means the
+complete category-plus-five table, completing missing entries and revisiting changed API, runtime or authority facts
+without replaying checks whose evidence is still current. When three or more changes share one family, the first
+writes a short cited reading packet and the rest audit from it; the seat merging a change to a cited line refreshes
+the packet.
 
 ## Final Shape
 
@@ -139,7 +183,9 @@ Branch: reframe
 
 ## Fan Out
 
-When hypotheses are independent, validate them in parallel. Give wave workers the explicit task tier `routine` — fan-out never inherits the parent binding; wave-2 deep dives may use `advanced` only when the top questions need judgment. Prompt each worker:
+When hypotheses are independent, validate them in parallel. Give wave workers the explicit task tier `routine` —
+fan-out never inherits the parent binding; wave-2 deep dives may use `advanced` only when the top questions need
+judgment. Prompt each worker:
 
 ```text
 Hypothesis: <H>. Validate against the codebase by grepping <paths> and reading <files>. Return <=150 words: evidence for, evidence against, confidence 0-1, and 1-3 follow-up questions.
@@ -151,8 +197,10 @@ Integrate wave 1 into a ranking; send wave 2 only for the top 2-3 questions.
 
 - Bare `/big`: the frame or design is suspect; output is a reframe plus DO/ASK actions.
 - `/big unstuck`: implementation is stuck; output is an external second opinion plus a concrete plan.
+- `/big audit`: you are about to design on a surface; output is the evidence note plus a ready/blocked outcome.
 
-Use the reframe branch when the problem should not need to exist. Use the unstuck branch when the problem is that you are stuck implementing.
+Use the reframe branch when the problem should not need to exist. Use the unstuck branch when the problem is that
+you are stuck implementing. Use the audit branch when you cannot yet say what already exists.
 
 ## Anti-Patterns
 
@@ -160,9 +208,15 @@ Use the reframe branch when the problem should not need to exist. Use the unstuc
 - Generating only fixes, with no deletion/inversion/unification options.
 - Asking external review to confirm your diagnosis instead of explaining symptoms.
 - Skipping code/history checks.
+- Designing a primitive without the audit.
 - Proposing a rewrite without a narrow fix or reframe bead.
 - Ending without DO/ASK actions.
 
 ## References
 
-[[../why/SKILL|/why]], [[../trouble/SKILL|/trouble]], [decision protocol](references/decision.md), [unstuck protocol](references/unstuck.md), [[../pro/SKILL|/pro]], [[../ask/SKILL|/ask]], [[../deep/SKILL|/deep]], [[../../../hub/quality-rubric]].
+[[../why/SKILL|/why]], [[../trouble/SKILL|/trouble]], [decision protocol](references/decision.md),
+[unstuck protocol](references/unstuck.md), [context audit](references/context-audit.md), [[../arch/SKILL|/arch]],
+[[../pro/SKILL|/pro]], [[../ask/SKILL|/ask]], [[../deep/SKILL|/deep]], [[../../../hub/quality-rubric]].
+
+Before returning from an invocation (also on a blocked or skipped outcome), run [/kaizen](../kaizen/SKILL.md) for
+caller `big` with its intent, route and observed result.
