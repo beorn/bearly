@@ -78,6 +78,13 @@ export interface CitationIndex {
   readonly files: number
 }
 
+/**
+ * How many paths in the tree being swept end with an abbreviated tail (`/prep/runner-bundle.tar` for a mention
+ * written `.../prep/runner-bundle.tar`). Given to {@link buildCitationIndex}, a tail with two or more holds nothing;
+ * the caller owns the walk, and reports the tails it answered that way.
+ */
+export type TailPopulation = (tail: string, citation: Citation) => number
+
 export interface RemovalHolds {
   readonly tracked: (path: string) => TrackedHold | null
   readonly citations: CitationIndex
@@ -91,8 +98,11 @@ interface IndexState {
   /** Abbreviated tails by each segment name they contain, with that segment's position. */
   readonly bySegment: ReadonlyMap<
     string,
-    readonly { readonly prefix: string; readonly last: boolean; readonly citation: Citation }[]
+    readonly { readonly prefix: string; readonly last: boolean; readonly tail: string; readonly citation: Citation }[]
   >
+  /** #38186: the caller's count of paths ending with a tail, and each tail's answer once asked. */
+  readonly tailPopulation: TailPopulation | undefined
+  readonly tailHolds: Map<string, boolean>
   /**
    * Caches only, keyed by folder. A walk asks about the same parent folders once per file under them, and each answer
    * was a scan of every mention under the folder (34952: host-store-cleanup's census reached 11.6 GB, 04:27 PST).
@@ -256,7 +266,11 @@ export function citationsIn(text: string, anchors: readonly CitationAnchor[]): F
  */
 export function buildCitationIndex(
   files: readonly (CorpusText | CorpusFound)[],
-  options: { readonly anchors: readonly CitationAnchor[]; readonly containers: readonly string[] },
+  options: {
+    readonly anchors: readonly CitationAnchor[]
+    readonly containers: readonly string[]
+    readonly tailPopulation?: TailPopulation
+  },
 ): CitationIndex {
   const given: unknown = files
   if (!Array.isArray(given)) throw new Error("buildCitationIndex: files must be an array of { file, text | found }")
@@ -300,13 +314,22 @@ export function buildCitationIndex(
       }
     }
   }
-  const bySegment = new Map<string, { prefix: string; last: boolean; citation: Citation }[]>()
+  const tailPopulation: unknown = options.tailPopulation
+  if (tailPopulation !== undefined && typeof tailPopulation !== "function") {
+    throw new Error("buildCitationIndex: tailPopulation must be a function (tail, citation) => number")
+  }
+  const bySegment = new Map<string, { prefix: string; last: boolean; tail: string; citation: Citation }[]>()
   for (const [tail, citation] of tails) {
     const segments = tail.split("/").slice(1)
     for (let index = 1; index < segments.length; index++) {
       const name = segments[index] ?? ""
       const list = bySegment.get(name) ?? []
-      list.push({ prefix: `/${segments.slice(0, index + 1).join("/")}`, last: index === segments.length - 1, citation })
+      list.push({
+        prefix: `/${segments.slice(0, index + 1).join("/")}`,
+        last: index === segments.length - 1,
+        tail,
+        citation,
+      })
       bySegment.set(name, list)
     }
   }
@@ -316,6 +339,8 @@ export function buildCitationIndex(
     first,
     containers,
     bySegment,
+    tailPopulation: options.tailPopulation,
+    tailHolds: new Map(),
     truncated,
     ancestorHits: new Map(),
     ancestorFirst: new Map(),
@@ -340,6 +365,25 @@ function parentOf(path: string): string | null {
   return at <= 0 ? null : path.slice(0, at)
 }
 
+/**
+ * #38186: whether an abbreviated tail holds at all. Without a population from the caller it does, as before. With
+ * one, a tail that two or more paths in the swept tree end with holds none of them: a prose ellipsis is not a
+ * citation of every file sharing its ending (one note with `.../prep/runner-bundle.tar` held every expired run of
+ * an instrument tree, 27 GB). Asked once per tail, on its first match; an answer that is not a count refuses.
+ */
+function tailHolds(state: IndexState, tail: string, citation: Citation): boolean {
+  if (state.tailPopulation === undefined) return true
+  const known = state.tailHolds.get(tail)
+  if (known !== undefined) return known
+  const population: unknown = state.tailPopulation(tail, citation)
+  if (typeof population !== "number" || !Number.isInteger(population) || population < 0) {
+    throw new Error(`holds: tailPopulation(${tail}) answered ${String(population)}, not a count of paths`)
+  }
+  const holds = population < 2
+  state.tailHolds.set(tail, holds)
+  return holds
+}
+
 /** Every citation that holds `target`: the target itself, a descendant, an ancestor below a container, or a tail. */
 export function citationsOf(index: CitationIndex, target: string): Citation[] {
   const state = stateOf(index)
@@ -356,7 +400,8 @@ export function citationsOf(index: CitationIndex, target: string): Citation[] {
     const name = candidate.slice(candidate.lastIndexOf("/") + 1)
     for (const entry of state.bySegment.get(name) ?? []) {
       if (candidate !== path && !entry.last) continue
-      if (candidate === entry.prefix || candidate.endsWith(entry.prefix)) held.push(entry.citation)
+      if (candidate !== entry.prefix && !candidate.endsWith(entry.prefix)) continue
+      if (tailHolds(state, entry.tail, entry.citation)) held.push(entry.citation)
     }
     if (state.containers.has(candidate)) break
   }
@@ -427,7 +472,8 @@ function tailAt(state: IndexState, candidate: string, isTarget: boolean): Citati
   const name = candidate.slice(candidate.lastIndexOf("/") + 1)
   for (const entry of state.bySegment.get(name) ?? []) {
     if (!isTarget && !entry.last) continue
-    if (candidate === entry.prefix || candidate.endsWith(entry.prefix)) return entry.citation
+    if (candidate !== entry.prefix && !candidate.endsWith(entry.prefix)) continue
+    if (tailHolds(state, entry.tail, entry.citation)) return entry.citation
   }
   return null
 }

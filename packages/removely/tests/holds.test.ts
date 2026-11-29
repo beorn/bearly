@@ -329,3 +329,55 @@ describe("a truncated citation holds every path it could name (#38748)", () => {
     expect(holds("seat scratch: /hh/var/@x/ol…", "/hh/var/@x/old.log")).toBe(false)
   })
 })
+
+// #38186 (@cto c482bae7): one note with "tar -xOf .../prep/runner-bundle.tar" held all 16 expired ghostty runs,
+// 27.2 GB, because every run has a file with that ending. A prose ellipsis is not a citation of every file sharing
+// its ending: with a population from the caller, a tail that several paths end with holds none of them.
+describe("an abbreviated tail that several paths share holds none of them (#38186)", () => {
+  const LINE =
+    "- 2026-11-14T15:27:01.370-08:00 [event:: note] [actor:: @dev/2] [source:: wire:06dbf52b] Leaf boundary v2 after @cto c2b32cd9 (withdrawals accepted). Withdrawn: the 22.08 GiB / five-tick eligibility claim — the planner's own retention-last.json shows kept 0 / expire 0 / wouldDelete 0 in all 7 app trees, because terminfoRetention needs summary.json AND sources/ (terminfo-remeasure.ts:1485,:1557) and app runs have no sources/, so the app tree has NO retention under today's predicate; that is the real finding and it belongs to the existing reframe. Withdrawn: nestedEntries suffix matching, whole. Defects in eligible.py named: missing 2h floor, cellsPath basename, passes ranked instead of runs, Z parsed as local. Replaced 8-sample proof with exhaustive per-candidate proof: 342/342 leaves OK, every member both directions, 2,625 files, 0 failures, containment realpath(bundle|tar) inside pass dir 0 violations, states counted complete 342 / bundle-only 0 / tar-only 0 / neither 0 / malformed 0, 5 passes named for missing pass.json. Citation repointed: tar -xOf .../prep/runner-bundle.tar ./linux-container-run.sh, archive sha256 46e8270dfe54974e4be129080d0cb8d4f251cc6a2c028c3df55519183fcf8402. Packet /hh/var/@dev2/34127/leaves/leaf-boundary-packet-v2.md sha256 2434dad5e217f6caf9f8196f03c399948acf5d03586b7885a44b2ebd7c311a5f. No move, no delete, no grant, no code. ^vbsd"
+  const files = Array.from(
+    { length: 16 },
+    (_, run) => `/hh/var/@x/runs/r${run}/pass/linux/ghostty/id/prep/runner-bundle.tar`,
+  )
+  const indexWith = (population: number, asked: string[] = []) =>
+    buildCitationIndex([{ file: "note.md", text: LINE }], {
+      anchors: ANCHORS,
+      containers: [ROOT],
+      tailPopulation: (tail) => {
+        asked.push(tail)
+        return population
+      },
+    })
+
+  test("a tail that 16 paths end with holds nothing, and its population is asked for once", () => {
+    const asked: string[] = []
+    const index = indexWith(files.length, asked)
+    for (const file of files) {
+      expect(citationsOf(index, file)).toEqual([])
+      expect(firstCitationOf(index, file)).toBeNull()
+      // Something inside a matched path is not held through it either.
+      expect(firstCitationOf(index, `${file}/inner`)).toBeNull()
+    }
+    expect(asked).toEqual(["/prep/runner-bundle.tar"])
+  })
+
+  test("the same tail with exactly one match still holds that path", () => {
+    const index = indexWith(1)
+    const held = citationsOf(index, files[0] as string)
+    expect(held.map((citation) => [citation.file, citation.line, citation.path])).toEqual([
+      ["note.md", 1, "/prep/runner-bundle.tar"],
+    ])
+    expect(firstCitationOf(index, files[0] as string)).toEqual(held[0])
+  })
+
+  test("without a population a tail holds every path it ends, as before", () => {
+    const index = buildCitationIndex([{ file: "note.md", text: LINE }], { anchors: ANCHORS, containers: [ROOT] })
+    for (const file of files) expect(firstCitationOf(index, file)).not.toBeNull()
+  })
+
+  test("a population that is not a count refuses instead of deciding", () => {
+    expect(() => firstCitationOf(indexWith(Number.NaN), files[0] as string)).toThrow(/tailPopulation/u)
+    expect(() => firstCitationOf(indexWith(-1), files[0] as string)).toThrow(/tailPopulation/u)
+  })
+})

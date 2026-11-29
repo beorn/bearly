@@ -23,6 +23,7 @@ export {
   type RemovalHeldCode,
   RemovalHeldError,
   type RemovalHolds,
+  type TailPopulation,
   type TrackedHold,
 } from "./holds.ts"
 
