@@ -43,7 +43,7 @@ search. Initially mark unchecked rows `unresolved`; fill evidence and blocker fi
 
 Use direct tools for a check one read or command can settle, and batch independent checks. Delegation is optional:
 dispatch only bounded work that runs alongside useful local work and saves more than dispatch plus review costs.
-Choose the task tier through [/max](../max/SKILL.md) — routine, standard, advanced or critical — and never require
+Choose the task tier through [/tent § Parallel fan-out](../../tent/SKILL.md#parallel-fan-out-max) — routine, standard, advanced or critical — and never require
 fan-out to satisfy this branch.
 
 | Evidence | Direct check | When delegation helps |
@@ -60,7 +60,7 @@ runtime or decision identity. Reused evidence stays current only while its deter
 age alone proves neither freshness nor staleness. Split a mixed claim rather than calling it partly supported.
 Bound reads by paths, fields and output limits; report missing resources, exclusions and truncation, and retrieve
 omitted determining evidence before deciding. Narrow by the question, never by favourable findings. Experiments stay
-isolated within existing authority; live interactive probing belongs to [/explore](../explore/SKILL.md).
+isolated within existing authority; live interactive probing belongs to [/tests § Exploratory probing](../../tests/SKILL.md#exploratory-tui-probing-explore).
 
 A relied-on "none found" needs an independent check of the same absence claim even when the first search was a
 quick command: read docs and a real usage site, or change method/scope so a false negative would show. Repeating the
@@ -124,7 +124,7 @@ Apply in order:
    authority is missing: return the note with the next check or decision request. Do not hand off a design or start
    implementing one.
 2. **Architectural decision** — the change alters identity, storage/persistence or loading contracts, public API
-   surface or the data model: run [/arch](../arch/SKILL.md) before choosing or implementing. Inspecting or using an
+   surface or the data model: run [/spec](../../spec/SKILL.md) before choosing or implementing. Inspecting or using an
    unchanged API does not trigger this; introducing or changing its contract does.
 3. **Ready** — use the audited primitives, or design the demonstrated gap and implement within existing authority,
    citing the evidence note. Keep accepted work with its current owner; create a child only for independently
@@ -140,7 +140,7 @@ ADR, ruling or reviewed design its standing (draft, `@cto` GO, built in code) an
 
 ## Pairs
 
-- [/arch](../arch/SKILL.md) — the decision protocol that uses this audit.
+- [/spec](../../spec/SKILL.md) — the decision protocol that uses this audit.
 - [/trouble § Root cause](../../trouble/SKILL.md#root-cause-why) — digs DOWN through cause; this branch widens OUT across surface.
-- [/recall](../recall/SKILL.md) — `bun recall "<topic>"` is one of the Phase-2 gatherers.
-- [/explore](../explore/SKILL.md) — live interactive probing; the audit inspects without modifying.
+- [/trouble § Session history](../../trouble/SKILL.md#session-history-recall) — `bun recall "<topic>"` is one of the Phase-2 gatherers.
+- [/tests § Exploratory probing](../../tests/SKILL.md#exploratory-tui-probing-explore) — live interactive probing; the audit inspects without modifying.
