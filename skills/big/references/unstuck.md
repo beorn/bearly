@@ -190,13 +190,13 @@ cat path/to/your/render-phase.ts >> /tmp/fresh-context.md
 # ... etc — include ALL relevant files
 ```
 
-Follow [/deep](../../deep/SKILL.md) to launch with `/tmp/fresh-context.md`
+Follow [/pro § Web research](../../pro/SKILL.md#web-research-with-citations-deep) to launch with `/tmp/fresh-context.md`
 and your problem description, capture the response ID and recover the server-side result.
 Its context-file, fresh-call and normal-launch requirements apply.
 
 ### Phase 5: Present and Decide
 
-Follow [/deep’s presentation protocol](../../deep/SKILL.md#presenting-results). Then:
+Follow [/pro’s deep presentation protocol](../../pro/SKILL.md#present-results). Then:
 
 1. **Key insight**: What did the researcher identify that you missed?
 2. **Concrete plan**: Specific changes based on the advice
@@ -234,4 +234,4 @@ The unstuck branch's domain legs — each spawned at task tier `routine`, in ONE
 
 State the leg count before you spawn — width must be bounded — then assemble the returns in-seat into a complete context bundle to hand to /deep or /pro.
 
-Follow [/deep](../../deep/SKILL.md) for cost tiers and live pricing; each run reports its actual cost.
+Follow [/pro § Web research](../../pro/SKILL.md#web-research-with-citations-deep) for cost tiers and live pricing; each run reports its actual cost.

@@ -111,7 +111,7 @@ Run `/big` Phase 8 (Action Plan) on the fix levels:
 ### Bring in Outside Perspective
 
 If the root cause is architectural (Why 4-5), give the causal chain and evidence
-to [`/deep`](../deep/SKILL.md). That skill owns model choice, command syntax,
+to [`/pro` § Web research](../pro/SKILL.md#web-research-with-citations-deep). That skill owns model choice, command syntax,
 cost, recovery, and citations.
 
 ## Phase 3b: Ishikawa / Fishbone Diagram (Optional)
