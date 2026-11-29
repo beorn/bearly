@@ -1,15 +1,8 @@
----
-name: discuss
-effort: max
-description: Pause implementation for architecture or understanding discussion, checkpoint context, then resume with captured decisions.
-triggers: ["/discuss", "discuss", "pause", "alternatives"]
-argument-hint: [<topic>|continue|end|history]
-allowed-tools: Bash, Read, Glob, Grep, Task, AskUserQuestion
----
+# Discuss before building (discuss)
 
-# /discuss — Implementation Discussion Mode
+_Folded from the retired `/discuss` skill (#29379). Entry point: [SKILL.md](../SKILL.md) § Discuss before building._
 
-Read [/agent-system](../agent-system/SKILL.md) before editing this doc.
+Read [/agent-system](../../agent-system/SKILL.md) before editing this doc.
 
 ## Commands
 

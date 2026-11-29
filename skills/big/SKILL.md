@@ -3,11 +3,11 @@ name: big
 effort: max
 description: "Route structural reframing, decision option analysis, stuck-work research, and the context audit before design through distinct branches."
 # prettier-ignore
-triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keeps breaking", "complete staff work", "options", "analysis", "decision", "tradeoffs", "compare", "which approach", "how should we", "stuck", "fresh perspective", "step back", "rethink", "going in circles", "each fix breaks something", "tried everything", "context", "expand", "prior art", "review-before-design", "have you reviewed the API", "did you check existing primitives", "/prime", "$prime"]
+triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keeps breaking", "complete staff work", "options", "analysis", "decision", "tradeoffs", "compare", "which approach", "how should we", "stuck", "fresh perspective", "step back", "rethink", "going in circles", "each fix breaks something", "tried everything", "context", "expand", "prior art", "review-before-design", "have you reviewed the API", "did you check existing primitives", "/prime", "$prime", "/plat", "plat", "plateau", "quality gap", "lens", "/prime-the-user", "prime the user", "prime me", "same vocabulary", "taxonomy", "object model", "context before coding", "verification commands", "/discuss", "discuss", "pause implementation"]
 argument-hint: "[decide <question> | unstuck <problem> | audit <topic> | <problem to reframe>]"
-benefits-from: [trouble, spec, tent, gbrain]
+benefits-from: [recall, arch, tent, gbrain]
 escalate-to:
-  { spec: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
+  { arch: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
 ---
 
 # /big - Think Before Building
@@ -19,7 +19,7 @@ context audit before design. It is not an LLM tool. Choose the branch before fol
 
 1. Explicit `/prime <topic>` is an alias for `/big audit <topic>`. Explicit `/big decide <question>` reads [the decision protocol](references/decision.md) and returns its option
    matrix. `/big unstuck <problem>` reads [the unstuck protocol](references/unstuck.md) and returns its research
-   packet. `/big audit <topic>` reads [the context audit](references/context-audit.md) and returns its evidence note.
+   packet. `/big audit <topic>` reads [the context audit](references/context-audit.md) and returns its evidence note. The three absorbed modes keep their own protocols: [plat](references/plat.md) is the inside quality-lens pass, [prime-the-user](references/prime-the-user.md) the user-facing alignment note, [discuss](references/discuss.md) the pause-and-capture mode.
    Bare `/big` runs the reframe loop below.
 2. Without an explicit command, select `decide` for unambiguous option-analysis intent, `unstuck` for unambiguous
    stuck-implementation intent, and `audit` when the question is *"does this already exist, and what does it
@@ -134,7 +134,7 @@ Shape, in one paragraph: enumerate thirteen categories plus five free-form hypot
 each, gather evidence with the check that could refute it, then **write the context summary before proposing a
 design**. Stop gathering as **ready** or **blocked**; a blocked note has not passed the design gate. A ready result
 uses the audited primitives, or designs the demonstrated gap; a change to identity, storage or loading contracts,
-public API surface or the data model routes through `/spec` (architecture decisions) first. On hand-off, give each ADR, ruling or reviewed
+public API surface or the data model routes through `/arch` first. On hand-off, give each ADR, ruling or reviewed
 design its standing (draft, `@cto` GO, built) and call it input, never "decided".
 
 **Exemptions** — only absent explicit invocation or an architectural trigger: a single-file localized fix under
@@ -144,6 +144,18 @@ complete category-plus-five table, completing missing entries and revisiting cha
 without replaying checks whose evidence is still current. When three or more changes share one family, the first
 writes a short cited reading packet and the rest audit from it; the seat merging a change to a cited line refreshes
 the packet.
+
+## Quality plateau (plat)
+
+Run after a substantial edit pass, before `/commit`, or whenever the question is *"are we at the quality plateau yet?"* — while the patterns are still in working memory. **On any load-bearing area, pair it with [/pro](../pro/SKILL.md)**: this is the inside view (our lenses over the domain), `/pro` the outside one (how the field solves it), and neither substitutes for the other. The plateau target, the lens catalogue, qualification, the gap report and its fixes: [plat](references/plat.md).
+
+## Prime the user (prime-the-user)
+
+Before substantial multi-file UI, refactor or architecture work — or when the user asks for "taxonomy", "object model", "the same vocabulary", "which files are involved" or "how do I verify this" — write the alignment primer: the object model in our own terms, the files and worktree, the exact verification commands, the approach, the assumptions, and the open questions. The audit branch gathers internal context for you; this note is the external one for the user. Shape and minimum checks: [prime-the-user](references/prime-the-user.md).
+
+## Discuss before building (discuss)
+
+When implementation should pause for a design or understanding conversation, checkpoint the context first, keep discussion mode read-only, and capture the decision the conversation reaches — what was decided, what was rejected and why, and the next action — before resuming. A discussion that ends without a captured decision is a round trip lost. Commands, mode rules and the capture shape: [discuss](references/discuss.md).
 
 ## Final Shape
 
@@ -214,6 +226,6 @@ you are stuck implementing. Use the audit branch when you cannot yet say what al
 
 ## References
 
-[[../why/SKILL|/why]], [[../trouble/SKILL|/trouble]], [decision protocol](references/decision.md),
-[unstuck protocol](references/unstuck.md), [context audit](references/context-audit.md), [[../spec/SKILL|/spec]],
-[[../pro/SKILL|/pro]] (§ Single-model questions, § Web research), [[../../../hub/quality-rubric]].
+[[../trouble/SKILL|/trouble]], [decision protocol](references/decision.md), [unstuck protocol](references/unstuck.md),
+[context audit](references/context-audit.md), [quality plateau](references/plat.md), [prime the user](references/prime-the-user.md),
+[discuss](references/discuss.md), [[../pro/SKILL|/pro]], [[../../../../hub/quality-rubric]]
