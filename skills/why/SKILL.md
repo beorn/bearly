@@ -4,10 +4,10 @@ effort: max
 description: "Run 5 Whys plus /big reframing to trace a symptom to structural root cause before fixing."
 triggers: ["/why", "why", "root cause", "five whys"]
 argument-hint: [problem or symptom]
-benefits-from: [recall, tent]
+benefits-from: [trouble, tent]
 escalate-to:
   {
-    arch: "root cause is structural — missing invariant or wrong ownership",
+    spec: "root cause is structural — missing invariant or wrong ownership",
     silvery: "root cause is in the rendering pipeline",
   }
 ---

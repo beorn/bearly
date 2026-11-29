@@ -5,9 +5,9 @@ description: "Route structural reframing, decision option analysis, stuck-work r
 # prettier-ignore
 triggers: ["/big", "think bigger", "reframe", "fix feels wrong", "same area keeps breaking", "complete staff work", "options", "analysis", "decision", "tradeoffs", "compare", "which approach", "how should we", "stuck", "fresh perspective", "step back", "rethink", "going in circles", "each fix breaks something", "tried everything", "context", "expand", "prior art", "review-before-design", "have you reviewed the API", "did you check existing primitives", "/prime", "$prime"]
 argument-hint: "[decide <question> | unstuck <problem> | audit <topic> | <problem to reframe>]"
-benefits-from: [recall, arch, tent, gbrain]
+benefits-from: [trouble, spec, tent, gbrain]
 escalate-to:
-  { arch: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
+  { spec: "reframing reveals missing abstraction or layer", silvery: "root cause is in the rendering pipeline design" }
 ---
 
 # /big - Think Before Building
@@ -134,7 +134,7 @@ Shape, in one paragraph: enumerate thirteen categories plus five free-form hypot
 each, gather evidence with the check that could refute it, then **write the context summary before proposing a
 design**. Stop gathering as **ready** or **blocked**; a blocked note has not passed the design gate. A ready result
 uses the audited primitives, or designs the demonstrated gap; a change to identity, storage or loading contracts,
-public API surface or the data model routes through `/arch` first. On hand-off, give each ADR, ruling or reviewed
+public API surface or the data model routes through `/spec` (architecture decisions) first. On hand-off, give each ADR, ruling or reviewed
 design its standing (draft, `@cto` GO, built) and call it input, never "decided".
 
 **Exemptions** — only absent explicit invocation or an architectural trigger: a single-file localized fix under
@@ -215,5 +215,5 @@ you are stuck implementing. Use the audit branch when you cannot yet say what al
 ## References
 
 [[../why/SKILL|/why]], [[../trouble/SKILL|/trouble]], [decision protocol](references/decision.md),
-[unstuck protocol](references/unstuck.md), [context audit](references/context-audit.md), [[../arch/SKILL|/arch]],
-[[../pro/SKILL|/pro]], [[../ask/SKILL|/ask]], [[../deep/SKILL|/deep]], [[../../../hub/quality-rubric]].
+[unstuck protocol](references/unstuck.md), [context audit](references/context-audit.md), [[../spec/SKILL|/spec]],
+[[../pro/SKILL|/pro]] (§ Single-model questions, § Web research), [[../../../hub/quality-rubric]].
