@@ -1,7 +1,7 @@
 /**
  * 31094 — a dropped submodule can leave commits in its module store that are not covered by the compared
- * remote refs, archive refs, or available tags. No-retention removal must preserve that store and report the
- * value call; a store with no such commits can be released and named.
+ * remote refs, archive refs, available tags, or matching GitSuper pins. No-retention removal must preserve
+ * that store and report the value call. A store with no such commits can be released and named.
  *
  * @failure `bearly worktree remove` destroys a module repository with commits outside the compared refs, or
  *          releases a no-value store without naming the comparison.
@@ -131,7 +131,7 @@ describe("bearly worktree remove and a slot's module stores (31094)", () => {
     await expect(removeWorktree("wt0", {})).resolves.toBeUndefined()
     const named = info.mock.calls.map((call) => String(call[0])).join("\n")
     expect(named).toContain(
-      "module store vendor/dep released: origin default main, existing archive refs and available tags, 0 commits outside compared refs",
+      "module store vendor/dep released: origin default main, existing archive refs, available tags and matching GitSuper pins, 0 commits outside compared refs",
     )
     expect(execFileSync("git", ["-C", repo, "worktree", "list"], { encoding: "utf8" })).not.toContain(slot)
   })
