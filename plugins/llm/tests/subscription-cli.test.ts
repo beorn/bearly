@@ -117,7 +117,7 @@ const OK_AGY = [
   'if [ -n "$FAKE_AGY_CWD" ]; then pwd -P > "$FAKE_AGY_CWD"; fi',
   // The real agy (1.3.5) names the conversation it persists on `init` and again on `result` (29475). The id here is
   // format-valid and reserved for this test: nothing of that name exists under any agy home.
-  'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-000000029475","init":{"model":"gemini-4-argon-high"}}\'',
+  'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-000000029475","init":{"model":"gemini-4-neon-high"}}\'',
   'echo \'{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000029475","status":"SUCCESS","response":"AGY-FAKE-OK","usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}\'',
   "exit 0",
 ].join("\n")
@@ -126,7 +126,7 @@ const FAIL_AGY = [
   "IFS= read -r line",
   // 29475: a failed run still names a conversation; this one is not a UUID, so its removal is refused before any
   // filesystem target — the refusal must reach the caller on the error envelope.
-  'echo \'{"event":"init","conversation_id":"not-a-uuid","init":{"model":"gemini-4-argon-high"}}\'',
+  'echo \'{"event":"init","conversation_id":"not-a-uuid","init":{"model":"gemini-4-neon-high"}}\'',
   'echo \'{"event":"result","result":{"status":"ERROR","response":"","error":"not signed in to Antigravity"}}\'',
   "exit 0",
 ].join("\n")
@@ -143,7 +143,7 @@ const QUOTA_AGY = [
 
 const EMPTY_AGY = [
   "IFS= read -r line",
-  'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-000000029475","init":{"model":"gemini-4-argon-high"}}\'',
+  'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-000000029475","init":{"model":"gemini-4-neon-high"}}\'',
   'echo \'{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000029475","status":"SUCCESS","response":"   "}}\'',
   "exit 0",
 ].join("\n")
@@ -264,7 +264,7 @@ describe("route table", () => {
   it("names the route it will take", () => {
     expect(describeSubscriptionRoute(modelOf("gpt-5.4"))).toContain("codex CLI")
     expect(describeSubscriptionRoute(modelOf("gemini-2.5-pro"))).toContain("agy CLI")
-    expect(describeSubscriptionRoute(modelOf("gemini-2.5-pro"))).toContain("gemini-4-argon-high")
+    expect(describeSubscriptionRoute(modelOf("gemini-2.5-pro"))).toContain("gemini-4-neon-high")
   })
 })
 
@@ -460,7 +460,7 @@ describe("dispatch", () => {
     expect(response.servedBy).toEqual({
       route: "subscription-cli",
       cli: "agy",
-      model: "gemini-4-argon-high",
+      model: "gemini-4-neon-high",
       // 29475: the one-shot names the conversation agy persisted and what became of it. The reserved id exists
       // under no agy home, so the only honest answer here is `absent`.
       oneShot: { conversationId: "00000000-0000-4000-8000-000000029475", cleanup: "absent" },
@@ -472,7 +472,7 @@ describe("dispatch", () => {
     expect(existsSync(cwd), "the scratch cwd is removed after the run").toBe(false)
     const argv = readFileSync(argvFile, "utf8")
     expect(argv).toContain("--model")
-    expect(argv).toContain("gemini-4-argon-high")
+    expect(argv).toContain("gemini-4-neon-high")
     expect(argv).toContain("--input-format")
     expect(argv).toContain("stream-json")
     // This boundary proves delivery of the config whose capability effect is checked with the real CLI.
@@ -518,7 +518,7 @@ describe("dispatch", () => {
     expect(response.servedBy).toEqual({
       route: "subscription-cli",
       cli: "agy",
-      model: "gemini-4-argon-high",
+      model: "gemini-4-neon-high",
       oneShot: {
         conversationId: "not-a-uuid",
         cleanup: expect.stringMatching(/^failed: agy conversation id is not a UUID/),

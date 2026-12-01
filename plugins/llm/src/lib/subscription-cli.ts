@@ -58,13 +58,14 @@ const ROUTE_BY_PROVIDER: Partial<Record<Provider, SubscriptionCliId>> = {
 
 /**
  * Antigravity model used for every Gemini SKU routed through the subscription.
- * Antigravity exposes Argon only (gemini-4-argon-{low,medium,high}); its other
- * slugs (Flash, Claude, GPT-OSS) are a different product, not our SKUs. The
- * operator selected Argon-high for second opinions (bead 29140), so a Gemini
- * SKU routed over the subscription is served by Argon-high and the substitution
- * is named on stderr.
+ * The operator selected Argon-high for second opinions (bead 29140). agy 1.5.21
+ * (2026-12-01) retired the Argon family: `agy models` lists gemini-4-neon,
+ * -carbon and -hydrogen, and `--model gemini-4-argon-high` is refused as not a
+ * known model. Neon-high keeps the selected high tier and answered a one-word
+ * prompt in 13 s. A Gemini SKU routed over the subscription is served by it and
+ * the substitution is named on stderr.
  */
-const AGY_SUBSCRIPTION_MODEL = "gemini-4-argon-high"
+const AGY_SUBSCRIPTION_MODEL = "gemini-4-neon-high"
 
 /**
  * Declared map: the plugin OpenAI SKU a caller selected → the codex model slug
