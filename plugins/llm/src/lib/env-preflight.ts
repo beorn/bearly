@@ -90,8 +90,8 @@ export function parseEnvFile(content: string): Record<string, string> {
 }
 
 /** Name the declared file without discovering or inventing a path. */
-export function declaredHabitatEnvFile(_cwd: string = process.cwd()): string {
-  return process.env.HAB_ENV_FILE || "no env file declared"
+export function declaredHabitatEnvFile(_cwd: string = process.cwd()): string | undefined {
+  return process.env.HAB_ENV_FILE
 }
 
 let envLoaded = false

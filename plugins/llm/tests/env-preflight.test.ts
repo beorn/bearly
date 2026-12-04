@@ -104,7 +104,7 @@ describe("missingApiKeyError", () => {
     }
     writeFileSync(join(root, "hh.hab.tsx"), "// synthetic habitat marker\n")
     process.env.HH_CONTAINER_ROOT = root
-    expect(declaredHabitatEnvFile(cwd)).toBe("no env file declared")
+    expect(declaredHabitatEnvFile(cwd)).toBeUndefined()
     expect(ensureProviderKeysLoaded(cwd)).toBe(false)
     expect(getLoadedEnvFile()).toBeNull()
     expect(getEnvLoadFailure()).toBeNull()

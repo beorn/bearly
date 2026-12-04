@@ -68,7 +68,7 @@ export async function runDeep(options: {
     const result = getBestAvailableModel("deep", isProviderAvailable)
     if (!result.model) {
       const seat = safeCurrentSeat()
-      const envFile = declaredHabitatEnvFile()
+      const envFile = declaredHabitatEnvFile() ?? "no env file declared"
       const msg =
         `No deep research model available for seat ${seat}: provider keys not found in the launch environment (${envFile}). Supply the required keys directly or through this consumer's HAB_ENV_FILE. ${result.warning || ""}`.trim()
       emitJson({ error: msg, status: "failed" })

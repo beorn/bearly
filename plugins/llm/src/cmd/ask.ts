@@ -67,7 +67,7 @@ export async function askAndFinish(options: {
     const result = getBestAvailableModel(modelMode, isProviderRoutable)
     if (!result.model) {
       const seat = safeCurrentSeat()
-      const envFile = declaredHabitatEnvFile()
+      const envFile = declaredHabitatEnvFile() ?? "no env file declared"
       const msg =
         `No model available for ${modelMode} for seat ${seat}: provider keys not found in the launch environment (${envFile}). Supply the required keys directly or through this consumer's HAB_ENV_FILE. ${result.warning || ""}`.trim()
       // Error envelope on stdout (JSON mode honours the contract; legacy
