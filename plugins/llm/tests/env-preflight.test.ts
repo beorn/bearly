@@ -1,32 +1,21 @@
-/**
- * Regression: a missing provider key must name the CAUSE, not the check.
- *
- * `OPENROUTER_API_KEY not set` is the check that fired. It reads as "your key
- * is wrong" and sends the reader to the credential, when the commonest cause is
- * that no env file ever reached the process. That is the default state of every
- * git worktree in a direnv-managed repo: `.env` is git-ignored and untracked,
- * so `git worktree add` does not carry it, and a worktree whose `.envrc` is not
- * yet `direnv allow`ed loads nothing at all. Both look identical from inside —
- * zero keys — and neither is a bad credential.
- *
- * Sibling of provider-error-surface.test.ts: there the error was swallowed,
- * here it is surfaced but blames the wrong thing.
- */
+/** Provider credentials come only from launch environment or an explicit file. */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, sep } from "node:path"
+import { join } from "node:path"
 import {
   currentSeat,
   safeCurrentSeat,
   declaredHabitatEnvFile,
   ensureProviderKeysLoaded,
-  envFileCandidates,
   missingApiKeyError,
   parseEnvFile,
+  getLoadedEnvFile,
+  getEnvLoadFailure,
 } from "../src/lib/env-preflight"
+import { readProviderAvailability } from "../src/lib/provider-availability"
 
 function git(args: string[], cwd: string): string {
   return execFileSync(
@@ -63,7 +52,15 @@ function clearProviderKeys(): Record<string, string> {
 }
 
 let saved: Record<string, string> = {}
-const seatVariables = ["SEAT", "TENT_SEAT", "TRIBE_NAME"] as const
+const seatVariables = [
+  "SEAT",
+  "TENT_SEAT",
+  "TRIBE_NAME",
+  "HAB_ENV_FILE",
+  "HH_CONTAINER_ROOT",
+  "LLM_NO_ENV_AUTOLOAD",
+  "DATABASE_URL",
+] as const
 let savedSeatVariables: Record<string, string | undefined> = {}
 
 beforeEach(() => {
@@ -71,9 +68,11 @@ beforeEach(() => {
   // Seat cases declare their own identity; inherited managed-seat values conflict with those fixtures.
   savedSeatVariables = Object.fromEntries(seatVariables.map((name) => [name, process.env[name]]))
   for (const name of seatVariables) delete process.env[name]
+  ensureProviderKeysLoaded(process.cwd(), { reset: true })
 })
 
 afterEach(() => {
+  ensureProviderKeysLoaded(process.cwd(), { reset: true })
   clearProviderKeys()
   for (const [name, value] of Object.entries(saved)) process.env[name] = value
   for (const name of seatVariables) {
@@ -84,92 +83,36 @@ afterEach(() => {
 })
 
 describe("missingApiKeyError", () => {
-  it("blames the key, not the env file, when other provider keys ARE set", () => {
-    process.env.OPENAI_API_KEY = "sk-test-openai"
-
+  it("does not infer file provenance from an inherited provider key", () => {
+    process.env.OPENAI_API_KEY = "synthetic-inherited"
     const message = missingApiKeyError("OPENROUTER_API_KEY").message
-
     expect(message).toContain("OPENROUTER_API_KEY not set")
-    expect(message).toContain("an env file did load")
-    expect(message).toContain("misspelled")
-    // Must NOT send the reader off to create a file that is already loaded.
-    expect(message).not.toContain("direnv allow")
+    expect(message).toContain("launch environment")
+    expect(message).toContain("HAB_ENV_FILE")
+    expect(message).not.toContain("an env file did load")
+    expect(message).not.toContain("misspelled")
   })
 
-  it("reports an unloaded env file — not a bad key — when one exists but no key is set", () => {
-    const dir = mkdtempSync(join(tmpdir(), "env-preflight-present-"))
-    writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=fake-not-a-secret\n")
-
-    const message = missingApiKeyError("OPENROUTER_API_KEY", dir).message
-
-    expect(message).toContain("OPENROUTER_API_KEY not set")
-    expect(message).toContain("no *_API_KEY is set at all")
-    expect(message).toContain(join(dir, ".env"))
-    expect(message).toContain("did not reach this process")
-    expect(message).toContain("direnv allow")
-  })
-
-  it("names the paths it looked at when no env file exists anywhere", () => {
-    const dir = mkdtempSync(join(tmpdir(), "env-preflight-absent-"))
-
-    const message = missingApiKeyError("OPENROUTER_API_KEY", dir).message
-
-    expect(message).toContain("OPENROUTER_API_KEY not set")
-    expect(message).toContain("no env file exists at")
-    expect(message).toContain(join(dir, ".env"))
-    expect(message).toContain("worktrees inherit it through .envrc")
-  })
-
-  it("resolves the main checkout's .env from inside a linked worktree", () => {
-    const main = scratchRepo("wt-main")
-    writeFileSync(join(main, ".env"), "OPENROUTER_API_KEY=fake-not-a-secret\n")
-    const worktree = join(main, "..", `wt-${Date.now()}`)
-    git(["worktree", "add", "-q", "--detach", worktree], main)
-
-    const message = missingApiKeyError("OPENROUTER_API_KEY", worktree).message
-
-    // The whole point of the fix: a worktree has no .env of its own and must
-    // still find main's. `--show-toplevel` would stop at the worktree.
-    expect(message).toContain(join(main, ".env"))
-    expect(message).toContain("did not reach this process")
-  })
-
-  it("climbs out of a submodule instead of naming a path inside .git/modules", () => {
-    const sub = scratchRepo("sub")
-    const superproject = scratchRepo("super")
-    writeFileSync(join(superproject, ".env"), "OPENROUTER_API_KEY=fake-not-a-secret\n")
-    mkdirSync(join(superproject, "deps"), { recursive: true })
-    git(["submodule", "add", "-q", sub, "deps/sub"], superproject)
-    git(["commit", "-qm", "add submodule"], superproject)
-
-    const insideSubmodule = join(superproject, "deps", "sub")
-    const candidates = envFileCandidates(insideSubmodule)
-
-    // `--git-common-dir` inside a submodule points at <super>/.git/modules/…;
-    // its parent is a path no checkout ever occupies.
-    expect(candidates.some((path) => path.includes(`.git${sep}modules`))).toBe(false)
-    expect(candidates).toContain(join(superproject, ".env"))
-    expect(missingApiKeyError("OPENROUTER_API_KEY", insideSubmodule).message).toContain(join(superproject, ".env"))
-  })
-
-  // hh 26003: a git hook runs with GIT_DIR and GIT_WORK_TREE set to the repository that fired it. The candidates
-  // must still come from cwd's checkout, not from the repository those variables name.
-  it("names cwd's checkout, not the repository a leaked GIT_DIR names", () => {
-    const mine = scratchRepo("mine")
-    const foreign = scratchRepo("foreign")
-    const leaked = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }
-    process.env.GIT_DIR = join(foreign, ".git")
-    process.env.GIT_WORK_TREE = foreign
-    try {
-      const candidates = envFileCandidates(mine)
-      expect(candidates).toContain(join(mine, ".env"))
-      expect(candidates).not.toContain(join(foreign, ".env"))
-    } finally {
-      for (const [name, value] of Object.entries(leaked)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
+  it("never discovers cwd, ancestor, main-checkout or habitat env files", () => {
+    const root = scratchRepo("explicit-only")
+    const worktree = join(root, "worktree")
+    git(["worktree", "add", "-q", "--detach", worktree], root)
+    const cwd = join(worktree, "consumer")
+    mkdirSync(cwd)
+    for (const dir of [root, worktree, cwd]) {
+      writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=synthetic-forbidden\n")
     }
+    writeFileSync(join(root, "hh.hab.tsx"), "// synthetic habitat marker\n")
+    process.env.HH_CONTAINER_ROOT = root
+    expect(declaredHabitatEnvFile(cwd)).toBe("no env file declared")
+    expect(ensureProviderKeysLoaded(cwd)).toBe(false)
+    expect(getLoadedEnvFile()).toBeNull()
+    expect(getEnvLoadFailure()).toBeNull()
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined()
+    const message = missingApiKeyError("OPENROUTER_API_KEY", cwd).message
+    expect(message).toContain("HAB_ENV_FILE")
+    expect(message).not.toContain(root)
+    expect(message).not.toMatch(/direnv|main checkout|\.envrc|loaded no env file/)
   })
 
   it("keeps the greppable `<VAR> not set` prefix in every branch", () => {
@@ -184,10 +127,11 @@ describe("missingApiKeyError", () => {
   it("names the current seat and declared env file in missingApiKeyError", () => {
     const dir = mkdtempSync(join(tmpdir(), "env-preflight-seat-"))
     process.env.SEAT = "@dev/4"
+    process.env.HAB_ENV_FILE = join(dir, "declared-llm")
     try {
       const message = missingApiKeyError("OPENROUTER_API_KEY", dir).message
       expect(message).toContain("for seat @dev/4")
-      expect(message).toContain(join(dir, ".env"))
+      expect(message).toContain(join(dir, "declared-llm"))
     } finally {
       delete process.env.SEAT
     }
@@ -331,10 +275,12 @@ QUOTED_HASH="value with # hash inside quotes"
     const envPath = join(habDir, ".env")
     writeFileSync(
       envPath,
-      "OPENROUTER_API_KEY=sk-loaded-test\nGEMINI_API_KEY=gem-test\nDATABASE_URL=postgres://secret\n",
+      "OPENROUTER_API_KEY=sk-loaded-test\nOPENAI_API_KEY=synthetic-file\nGEMINI_API_KEY=gem-test\nDATABASE_URL=postgres://synthetic\n",
     )
     const savedHabEnv = process.env.HAB_ENV_FILE
     process.env.HAB_ENV_FILE = envPath
+    process.env.LLM_NO_ENV_AUTOLOAD = "1"
+    process.env.OPENAI_API_KEY = "synthetic-inherited"
     try {
       expect(process.env.OPENROUTER_API_KEY).toBeUndefined()
       expect(process.env.GOOGLE_GENERATIVE_AI_API_KEY).toBeUndefined()
@@ -342,6 +288,7 @@ QUOTED_HASH="value with # hash inside quotes"
 
       const loaded = ensureProviderKeysLoaded(habDir)
       expect(loaded).toBe(true)
+      expect(process.env.OPENAI_API_KEY).toBe("synthetic-inherited")
       expect(process.env.OPENROUTER_API_KEY).toBe("sk-loaded-test")
       // GEMINI_API_KEY aliases to GOOGLE_GENERATIVE_AI_API_KEY
       expect(process.env.GOOGLE_GENERATIVE_AI_API_KEY).toBe("gem-test")
@@ -357,44 +304,33 @@ QUOTED_HASH="value with # hash inside quotes"
     }
   })
 
-  it("reports failure when declared env file is unreadable", () => {
-    ensureProviderKeysLoaded(process.cwd(), { reset: true })
-    const unreadableDir = mkdtempSync(join(tmpdir(), "env-preflight-unreadable-"))
-    const envPath = join(unreadableDir, ".env")
-    writeFileSync(envPath, "OPENROUTER_API_KEY=test\n")
-    // Make file unreadable
-    chmodSync(envPath, 0)
+  it.each(["missing", "directory"])("fails loudly and repeatedly for a %s declared file", (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), "env-preflight-failure-"))
+    const envPath = kind === "directory" ? dir : join(dir, "missing")
     process.env.HAB_ENV_FILE = envPath
-    try {
-      const loaded = ensureProviderKeysLoaded(unreadableDir, { reload: true })
-      expect(loaded).toBe(false)
-      const err = missingApiKeyError("OPENROUTER_API_KEY", unreadableDir)
-      expect(err.message).toContain("attempted to load declared env file")
-      expect(err.message).toContain(envPath)
-    } finally {
-      chmodSync(envPath, 0o644)
-      delete process.env.HAB_ENV_FILE
-      ensureProviderKeysLoaded(process.cwd(), { reset: true })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => ensureProviderKeysLoaded(dir)).toThrow(envPath)
     }
+    expect(getLoadedEnvFile()).toBeNull()
+    expect(getEnvLoadFailure()?.path).toBe(envPath)
+    expect(missingApiKeyError("OPENROUTER_API_KEY", dir).message).toContain(envPath)
   })
 
-  it("climbs out of worktree to find enclosing habitat root .env", () => {
-    const habRoot = mkdtempSync(join(tmpdir(), "habitat-root-"))
-    writeFileSync(join(habRoot, ".env"), "OPENAI_API_KEY=sk-hab-root\n")
-    writeFileSync(join(habRoot, "main.hab"), "// habitat marker\n")
-
-    const codeRepo = join(habRoot, "dev")
-    mkdirSync(codeRepo, { recursive: true })
-    git(["init", "-q", "."], codeRepo)
-    writeFileSync(join(codeRepo, "seed.txt"), "seed\n")
-    git(["add", "."], codeRepo)
-    git(["commit", "-qm", "init"], codeRepo)
-
-    const worktree = join(habRoot, "dev-wt8")
-    git(["worktree", "add", "-q", "--detach", worktree], codeRepo)
-
-    const candidates = envFileCandidates(worktree)
-    expect(candidates).toContain(join(habRoot, ".env"))
-    expect(declaredHabitatEnvFile(worktree)).toBe(join(habRoot, ".env"))
+  it("loads the explicit file before process credential availability, keeping injected env reads pure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "env-preflight-availability-"))
+    const file = join(dir, "declared-llm")
+    writeFileSync(file, "OPENROUTER_API_KEY=synthetic-availability\n")
+    process.env.HAB_ENV_FILE = file
+    const store = {
+      pathFor: () => "synthetic-store",
+      read: async () => ({ status: "absent" as const, path: "synthetic-store" }),
+      write: async () => {},
+    }
+    const injected = await readProviderAvailability("openrouter", { store, now: 1, env: {} })
+    expect(injected).toMatchObject({ status: "refusing", kind: "credential-missing" })
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined()
+    const implicit = await readProviderAvailability("openrouter", { store, now: 1 })
+    expect(implicit).toMatchObject({ status: "unknown", source: "observation-store" })
+    expect(process.env.OPENROUTER_API_KEY).toBe("synthetic-availability")
   })
 })

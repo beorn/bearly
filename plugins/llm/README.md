@@ -89,29 +89,35 @@ read or write proves recovery.
 
 ## Commands
 
+Provider keys come from the launch environment or the file explicitly named by
+`HAB_ENV_FILE` for this command. The file loader imports only provider keys and
+preserves keys already supplied by the launcher. It does not search checkouts
+or ancestor directories. Use `--no-env-file` when invoking Bun, including
+`bun --no-env-file llm`, so Bun does not load a cwd `.env` before the CLI starts.
+
 ```bash
 # Quick question (~$0.02)
-bun tools/llm.ts "question"
+bun --no-env-file tools/llm.ts "question"
 
 # Pro review — champion + runner-up + rotating challenger, judged (~$0.50–$15)
-bun tools/llm.ts pro --context-file ./src/module.ts "Review this"
+bun --no-env-file tools/llm.ts pro --context-file ./src/module.ts "Review this"
 
 # Deep research with web search (~$2–5)
-bun tools/llm.ts --deep -y "topic"
+bun --no-env-file tools/llm.ts --deep -y "topic"
 
 # Second opinion from another model (~$0.02)
-bun tools/llm.ts opinion "Is this approach reasonable?"
+bun --no-env-file tools/llm.ts opinion "Is this approach reasonable?"
 
 # Multi-model debate with synthesis (~$1–3)
-bun tools/llm.ts debate -y "Monorepo vs polyrepo?"
+bun --no-env-file tools/llm.ts debate -y "Monorepo vs polyrepo?"
 ```
 
 ### Pro admin (champion-challenger leaderboard)
 
 ```bash
-bun tools/llm.ts pro --leaderboard      # ranked table from ab-pro.jsonl
-bun tools/llm.ts pro --promote-review   # interactive promotion flow w/ samples
-bun tools/llm.ts pro --backtest         # replay history; OLD vs NEW config
+bun --no-env-file tools/llm.ts pro --leaderboard      # ranked table from ab-pro.jsonl
+bun --no-env-file tools/llm.ts pro --promote-review   # interactive promotion flow w/ samples
+bun --no-env-file tools/llm.ts pro --backtest         # replay history; OLD vs NEW config
 ```
 
 Cost dials: `--no-challenger` (skip leg C), `--no-judge` (skip rubric scoring),
@@ -127,15 +133,15 @@ auto-discovery flow keeps the curation cheap:
 
 ```bash
 # Stage 1 — discovery (free, runs as a side-effect of pricing-update)
-bun tools/llm.ts update-pricing
+bun --no-env-file tools/llm.ts update-pricing
 # → writes ~/.cache/bearly-llm/new-models.json with candidates +
 #   capability hints scraped from provider docs
 
 # Stage 2 — LLM-gated promotion (~$0.02 per scan)
-bun tools/llm.ts pro --discover-models
+bun --no-env-file tools/llm.ts pro --discover-models
 # → prints a markdown decision table (yes / no / needs-review per candidate)
 
-bun tools/llm.ts pro --discover-models --apply
+bun --no-env-file tools/llm.ts pro --discover-models --apply
 # → writes /tmp/llm-new-models.patch (unified diff for the `yes` decisions)
 
 git apply /tmp/llm-new-models.patch   # human reviews and applies
@@ -192,7 +198,7 @@ Every command supports `--json` for pipe-friendly output. JSON line on stdout,
 all progress on stderr:
 
 ```bash
-bun tools/llm.ts "ping" --json | jq .file
+bun --no-env-file tools/llm.ts "ping" --json | jq .file
 ```
 
 Pro panels report `completed` only when every requested opinion and required
@@ -216,7 +222,7 @@ Surface key allowances, usage, and rate limits per provider. An ordinary
 OpenRouter key exposes its allowance, while wallet credit remains unknown.
 Two layers, both opt-in.
 
-### `bun tools/llm.ts quota` — one-shot snapshot
+### `bun --no-env-file tools/llm.ts quota` — one-shot snapshot
 
 ```
 Provider         Allowance / Usage   Rate Limit         Last Used
@@ -237,7 +243,7 @@ xAI (Grok)       (no quota API)      —                  —
 `--json` emits a structured envelope:
 
 ```bash
-bun tools/llm.ts quota --json | jq .snapshots
+bun --no-env-file tools/llm.ts quota --json | jq .snapshots
 ```
 
 ### `--quota` flag on existing commands
@@ -245,11 +251,11 @@ bun tools/llm.ts quota --json | jq .snapshots
 Captures rate-limit headers from THE call you just made and drops them into
 the JSON envelope. Zero extra HTTP — the headers were already on the
 response. The runtime cache (`~/.cache/bearly-llm/last-quota-by-provider.json`)
-is updated unconditionally so `bun llm quota` always has fresh fallback data
+is updated unconditionally so `bun --no-env-file llm quota` always has fresh fallback data
 even when `--quota` wasn't set.
 
 ```bash
-bun tools/llm.ts "ping" --model gpt-5-nano --json --quota | jq .quota
+bun --no-env-file tools/llm.ts "ping" --model gpt-5-nano --json --quota | jq .quota
 # {
 #   "remainingRequests": 487,
 #   "remainingTokens": 145000,
@@ -260,19 +266,19 @@ bun tools/llm.ts "ping" --model gpt-5-nano --json --quota | jq .quota
 
 **Why opt-in**: rate-limit headers bloat default JSON output for callers
 that don't care. `--quota` keeps the canonical envelope tidy; the cache
-update is unconditional for the on-demand `bun llm quota` view.
+update is unconditional for the on-demand `bun --no-env-file llm quota` view.
 
 ## Context
 
 ```bash
 # From string
-bun tools/llm.ts --context "relevant code" "question"
+bun --no-env-file tools/llm.ts --context "relevant code" "question"
 
 # From file
-bun tools/llm.ts --context-file ./src/module.ts "Review this"
+bun --no-env-file tools/llm.ts --context-file ./src/module.ts "Review this"
 
 # Include session history
-bun tools/llm.ts --with-history "topic"
+bun --no-env-file tools/llm.ts --with-history "topic"
 ```
 
 ## Output
@@ -319,8 +325,8 @@ names) into CI logs and log aggregators (Splunk, Datadog, etc.).
   consumer needs to `cat` the file from a different cwd, or for debugging.
 
 ```bash
-bun tools/llm.ts "ping" --json | jq .file              # "llm-abc.txt"
-bun tools/llm.ts "ping" --json --full-paths | jq .file # "/tmp/llm-abc.txt"
+bun --no-env-file tools/llm.ts "ping" --json | jq .file              # "llm-abc.txt"
+bun --no-env-file tools/llm.ts "ping" --json --full-paths | jq .file # "/tmp/llm-abc.txt"
 ```
 
 The actual file location is unchanged — only the envelope's surface

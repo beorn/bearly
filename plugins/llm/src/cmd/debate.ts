@@ -38,7 +38,7 @@ export async function runDebate(options: {
     const seat = safeCurrentSeat()
     const envFile = declaredHabitatEnvFile()
     const msg =
-      `Need at least 2 models for debate for seat ${seat}: provider keys not found in declared env file (${envFile}) or launch environment. ${debateWarning || ""}`.trim()
+      `Need at least 2 models for debate for seat ${seat}: provider keys not found in the launch environment (${envFile}). Supply the required keys directly or through this consumer's HAB_ENV_FILE. ${debateWarning || ""}`.trim()
     emitJson({ error: msg, status: "failed" })
     console.error(`error: ${msg}`)
     process.exit(1)

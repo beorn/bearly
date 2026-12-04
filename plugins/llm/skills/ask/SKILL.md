@@ -13,13 +13,13 @@ One model, one answer, fast and cheap. Use this when you want a quick external o
 
 | User says                              | Command                                          | Cost   |
 | -------------------------------------- | ------------------------------------------------ | ------ |
-| `/ask "<question>"`                    | `bun llm "<question>"`                           | ~$0.02 |
-| `/ask:opinion <q>` or "second opinion" | `bun llm opinion "<q>"`                          | ~$0.02 |
-| `/ask:all <q>` or `debate <q>`         | `bun llm debate -y "<q>"` (3 models + synthesis) | ~$1-3  |
+| `/ask "<question>"`                    | `bun --no-env-file llm "<question>"`                           | ~$0.02 |
+| `/ask:opinion <q>` or "second opinion" | `bun --no-env-file llm opinion "<q>"`                          | ~$0.02 |
+| `/ask:all <q>` or `debate <q>`         | `bun --no-env-file llm debate -y "<q>"` (3 models + synthesis) | ~$1-3  |
 | `/ask:pro <q>` or "pro review"         | escalate to `/pro` (3-leg + judge)               | ~$0.20 |
 | `/deep <topic>`                        | escalate to `/deep` (web search + citations)     | ~$2-5  |
-| Image analysis                         | `bun llm --image <path> "<q>"`                   | varies |
-| Local model                            | `bun llm --model ollama:<name> "<q>"`            | free   |
+| Image analysis                         | `bun --no-env-file llm --image <path> "<q>"`                   | varies |
+| Local model                            | `bun --no-env-file llm --model ollama:<name> "<q>"`            | free   |
 
 ## Keywords
 
@@ -31,7 +31,7 @@ One model, one answer, fast and cheap. Use this when you want a quick external o
 | `debate`                      | 3 models from different providers + synthesis                              | ~$1-3  |
 | `quick`/`cheap`/`mini`/`nano` | Fast/cheap (only when needed)                                              | ~$0.01 |
 
-**WARNING**: keywords (`pro`, `opinion`, `debate`) do NOT work with `--deep` — they're absorbed into the topic. Use `--model <id>` instead: `bun llm --deep --model gpt-5.4-pro -y "<topic>"`.
+**WARNING**: keywords (`pro`, `opinion`, `debate`) do NOT work with `--deep` — they're absorbed into the topic. Use `--model <id>` instead: `bun --no-env-file llm --deep --model gpt-5.4-pro -y "<topic>"`.
 
 ## Flags
 
@@ -57,7 +57,7 @@ Without this brief, external LLMs default to advising as "TUI library author" �
 
 ## In-response summary
 
-In the same response where you call `bun llm`, include a brief summary so the user can judge the call:
+In the same response where you call `bun --no-env-file llm`, include a brief summary so the user can judge the call:
 
 - Question/topic (in enough detail to evaluate)
 - Motivation (what you're trying to learn)
@@ -78,10 +78,10 @@ Short responses (`/ask`): present nearly verbatim. Long responses (`/deep`): dis
 ## Recovery
 
 ```bash
-bun llm recover              # List incomplete responses
-bun llm recover <id>         # Retrieve completed response
-bun llm await <id>           # Silent block, prints file path on success
-bun llm partials --clean     # Clean up old partial files
+bun --no-env-file llm recover              # List incomplete responses
+bun --no-env-file llm recover <id>         # Retrieve completed response
+bun --no-env-file llm await <id>           # Silent block, prints file path on success
+bun --no-env-file llm partials --clean     # Clean up old partial files
 ```
 
 Stale output files auto-clean after 7 days. **Never restart an interrupted `--deep` call** — it continues server-side at OpenAI.

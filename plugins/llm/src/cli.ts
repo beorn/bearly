@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 /**
  * llm.ts - Multi-LLM research CLI (entry point)
  *
@@ -605,6 +605,7 @@ function retryCommandFor(question: string, mode: "ask" | "pro" | "deep") {
         : fileURLToPath(import.meta.url)
     const command = [
       process.execPath,
+      "--no-env-file",
       entry,
       retryInstruction !== undefined || mode === "ask" ? "--ask" : mode === "deep" ? "--deep" : "pro",
       "--model",

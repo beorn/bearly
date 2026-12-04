@@ -69,7 +69,7 @@ export async function askAndFinish(options: {
       const seat = safeCurrentSeat()
       const envFile = declaredHabitatEnvFile()
       const msg =
-        `No model available for ${modelMode} for seat ${seat}: provider keys not found in declared env file (${envFile}) or launch environment. ${result.warning || ""}`.trim()
+        `No model available for ${modelMode} for seat ${seat}: provider keys not found in the launch environment (${envFile}). Supply the required keys directly or through this consumer's HAB_ENV_FILE. ${result.warning || ""}`.trim()
       // Error envelope on stdout (JSON mode honours the contract; legacy
       // mode also benefits — scripts that wrap llm consistently parse JSON
       // from stdout regardless of whether --json was passed).

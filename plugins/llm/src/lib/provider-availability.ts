@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs"
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import * as path from "node:path"
 import { getCacheDir, isCacheDisabled } from "./cache"
+import { ensureProviderKeysLoaded } from "./env-preflight"
 import { getProviderEnvVar, ProviderSchema, type Provider } from "./types"
 
 export type ProviderAvailabilityStatus = "available" | "refusing" | "unknown"
@@ -368,6 +369,9 @@ export async function readProviderAvailability(
   assertProvider(provider)
   if (!Number.isFinite(options.now)) {
     throw new Error(`provider availability now must be finite; received ${String(options.now)}`)
+  }
+  if (options.env === undefined && options.requireApiKey !== false && provider !== "ollama") {
+    ensureProviderKeysLoaded()
   }
   const env = options.env ?? process.env
   if (options.requireApiKey !== false && !hasCurrentCredential(provider, env)) {

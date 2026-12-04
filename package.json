@@ -42,7 +42,7 @@
   },
   "scripts": {
     "refactor": "bun tools/refactor.ts",
-    "llm": "bun tools/llm.ts",
+    "llm": "bun --no-env-file tools/llm.ts",
     "typecheck": "tsc --noEmit",
     "test": "bunx --bun vitest run",
     "fmt": "oxfmt --write .",

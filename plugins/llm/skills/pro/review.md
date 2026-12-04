@@ -60,7 +60,7 @@ This helps the reviewer verify fixes and focus on historically weak areas.
 ### Fast review (default for self-sufficient context)
 
 ```bash
-bun llm --model gpt-5.4-pro -y --no-recover \
+bun --no-env-file llm --model gpt-5.4-pro -y --no-recover \
   --context-file /tmp/pro-review-<package>.md \
   "GPT 5.4 Pro code review: <package-name>. Review for correctness bugs, safety issues, API design problems, and performance. Classify findings as P0 (correctness bugs causing wrong behavior), P1 (important safety/quality), P2 (medium quality), P3 (style). For each finding include: file path, line range, classification, description, and suggested fix. Do NOT report style preferences, missing JSDoc, import ordering, or linter-handled issues."
 ```
@@ -70,14 +70,14 @@ Fast reviews stream the response synchronously (TTY only) and write `/tmp/llm-*.
 ### Deep review (web research + extended reasoning)
 
 ```bash
-bun llm --deep --model gpt-5.4-pro -y --no-recover \
+bun --no-env-file llm --deep --model gpt-5.4-pro -y --no-recover \
   --context-file /tmp/pro-review-<package>.md \
   "GPT 5.4 Pro code review: <package-name>. ..."  # same prompt body
 ```
 
 Deep research is fire-and-forget. The command prints the response ID and exits immediately (~5s). No poll loop, no background tasks, no timeout.
 
-1. Run the command normally (NOT in background): `bun llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-<pkg>.md "..."`
+1. Run the command normally (NOT in background): `bun --no-env-file llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-<pkg>.md "..."`
 2. Note the response ID from the output
 3. Move on to other work
 4. Recover later — see Step 3 below
@@ -87,13 +87,13 @@ Launch up to 3 deep reviews sequentially — each exits in ~5s after firing.
 ## Step 3: Retrieve Results (deep reviews only — fast reviews already wrote `/tmp/llm-*.txt`)
 
 ```bash
-bun llm await <response-id>      # silent block, only prints final file path. Best for non-TTY callers.
-bun llm recover <response-id>    # interactive variant — TTY spinner, non-TTY 60s-gated lines.
+bun --no-env-file llm await <response-id>      # silent block, only prints final file path. Best for non-TTY callers.
+bun --no-env-file llm recover <response-id>    # interactive variant — TTY spinner, non-TTY 60s-gated lines.
 ```
 
 Both write `/tmp/llm-*.txt` on success and respect `LLM_RECOVER_MAX_ATTEMPTS` (default 600 = 50m ceiling at 5s/poll).
 
-If you forgot the ID: `bun llm recover` lists all partial responses.
+If you forgot the ID: `bun --no-env-file llm recover` lists all partial responses.
 
 Read the recovered output, then proceed to [triage.md](triage.md).
 
@@ -114,14 +114,14 @@ These focus areas come from [history.md](history.md) pattern analysis.
 For **deep** reviews of multiple packages, fire all sequentially (each exits in ~5s):
 
 ```bash
-bun llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg1.md "..."
+bun --no-env-file llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg1.md "..."
 # → Response ID: resp_abc123...
-bun llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg2.md "..."
+bun --no-env-file llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg2.md "..."
 # → Response ID: resp_def456...
-bun llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg3.md "..."
+bun --no-env-file llm --deep --model gpt-5.4-pro -y --no-recover --context-file /tmp/pro-review-pkg3.md "..."
 # → Response ID: resp_ghi789...
 ```
 
-Recover each after 15-30 min: `bun llm await resp_abc123` (silent) or `bun llm recover resp_abc123` (interactive).
+Recover each after 15-30 min: `bun --no-env-file llm await resp_abc123` (silent) or `bun --no-env-file llm recover resp_abc123` (interactive).
 
 For **fast** reviews, run sequentially in a single shell — each blocks for ~5-10 min and writes `/tmp/llm-*.txt` directly. No fan-out is needed since pro is rate-limited per-account anyway.

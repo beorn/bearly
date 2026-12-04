@@ -85,7 +85,7 @@ Your own hypotheses have blind spots. **Always consult at least one external per
 Build a context file with the relevant code, then:
 
 ```bash
-bun llm --deep -y --no-recover --context-file /tmp/big-context.md "What design would make [problem] impossible?"
+bun --no-env-file llm --deep -y --no-recover --context-file /tmp/big-context.md "What design would make [problem] impossible?"
 ```
 
 ## Phase 4: Synthesize (Round 1)

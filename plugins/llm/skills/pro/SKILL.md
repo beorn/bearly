@@ -7,7 +7,7 @@ argument-hint: ["<question>" | review [<package>] [--deep]]
 
 Parallel multi-model dispatch with a cheap judge — for hard problems where one model isn't enough. **Use `/ask` for quick single-model questions (~$0.02). Use `/pro` for frontier disagreement and judged review** — cost tracks the configured fleet (all-OpenRouter configs run well under $1/round; the baked OpenAI fallback ~$5-15; every run prints its actual cost).
 
-The fleet is CONFIG-DRIVEN: `~/.config/llm/dual-pro-config.json` (documented inline — mainstays, split-test pool, judge) is the source of truth; this file must not assert model names. With no config the baked fallback is `gpt-5.4-pro` + `moonshotai/kimi-k2.6`. Verify with `bun llm pro --help` before relying on cost or model claims.
+The fleet is CONFIG-DRIVEN: `~/.config/llm/dual-pro-config.json` (documented inline — mainstays, split-test pool, judge) is the source of truth; this file must not assert model names. With no config the baked fallback is `gpt-5.4-pro` + `moonshotai/kimi-k2.6`. Verify with `bun --no-env-file llm pro --help` before relying on cost or model claims.
 
 **Keywords**: pro, /pro, ask pro, second opinion, code review, dual-pro, multi-leg
 
@@ -15,9 +15,9 @@ The fleet is CONFIG-DRIVEN: `~/.config/llm/dual-pro-config.json` (documented inl
 
 | User says                  | Mode                       | Command                                                                         |
 | -------------------------- | -------------------------- | ------------------------------------------------------------------------------- |
-| `/pro "question"`          | multi-leg dispatch + judge | `bun llm pro -y --no-recover --context-file <ctx> "question"`                   |
+| `/pro "question"`          | multi-leg dispatch + judge | `bun --no-env-file llm pro -y --no-recover --context-file <ctx> "question"`                   |
 | `pro, <question>`          | multi-leg dispatch + judge | same — casual form                                                              |
-| `/pro review <pkg>`        | code review (fast)         | `bun llm pro -y --no-recover --context-file <pkg-ctx> "review <pkg>"`           |
+| `/pro review <pkg>`        | code review (fast)         | `bun --no-env-file llm pro -y --no-recover --context-file <pkg-ctx> "review <pkg>"`           |
 | `/pro review --deep <pkg>` | code review (deep)         | add `--deep` to the above — promotes to `/deep` semantics                       |
 | `/pro review` (no arg)     | discover + cost            | see [discover.md](discover.md) — package scan + cost estimate + AskUserQuestion |
 | `/pro "q" --no-challenger` | cheaper 2-leg mode         | skips the rotating challenger                                                   |
@@ -41,7 +41,7 @@ The fleet is CONFIG-DRIVEN: `~/.config/llm/dual-pro-config.json` (documented inl
 ## Recovery
 
 - `--no-recover` by default — avoid stale recovered responses from prior unrelated calls.
-- For `--deep` runs (fire-and-forget, exit ~5s): recover with `bun llm recover <id>` (interactive) or `bun llm await <id>` (silent block, prints final file path — better for background tasks).
+- For `--deep` runs (fire-and-forget, exit ~5s): recover with `bun --no-env-file llm recover <id>` (interactive) or `bun --no-env-file llm await <id>` (silent block, prints final file path — better for background tasks).
 - Never restart an interrupted deep run — it continues server-side at OpenAI. Just recover.
 
 ## Incomplete reviews
@@ -55,7 +55,7 @@ The fleet is CONFIG-DRIVEN: `~/.config/llm/dual-pro-config.json` (documented inl
 
 ## Dual-pro mode (multi-leg dispatch)
 
-`bun llm pro "..."` fires **the config's mainstays plus split-test slots** in parallel by default. A judge model rates all legs on a rubric (specificity / actionability / correctness / depth). A/B log at `~/.claude/projects/<project>/memory/ab-pro.jsonl`.
+`bun --no-env-file llm pro "..."` fires **the config's mainstays plus split-test slots** in parallel by default. A judge model rates all legs on a rubric (specificity / actionability / correctness / depth). A/B log at `~/.claude/projects/<project>/memory/ab-pro.jsonl`.
 
 **Cost dials**: `--no-challenger` (skip leg C, back to 2-leg mainstays only), `--no-judge` (skip rubric scoring), `--challenger <id>` (override rotation), `--exclude <id>` (remove one challenger), or `--model <id>` for a single-model call. `--json` gives a pipe-friendly envelope.
 
@@ -63,9 +63,9 @@ The 4-leg shape (2 mainstays + 2 split-test slots: slot C explores the pool, slo
 
 **Admin** (read-only or interactive — no API spend unless `--backtest` fires):
 
-- `bun llm pro --leaderboard` — ranked table from ab-pro.jsonl
-- `bun llm pro --promote-review` — interactive promotion flow with sample queries
-- `bun llm pro --backtest [--quick] [--no-old-fire] [--sample N]` — replay history through OLD vs NEW config; apples-to-apples promotion gate
+- `bun --no-env-file llm pro --leaderboard` — ranked table from ab-pro.jsonl
+- `bun --no-env-file llm pro --promote-review` — interactive promotion flow with sample queries
+- `bun --no-env-file llm pro --backtest [--quick] [--no-old-fire] [--sample N]` — replay history through OLD vs NEW config; apples-to-apples promotion gate
 
 ## Anti-patterns
 
@@ -75,7 +75,7 @@ The 4-leg shape (2 mainstays + 2 split-test slots: slot C explores the pool, slo
 - Using `--context` instead of `--context-file` → shell quoting breaks on backticks / `$(...)` in source.
 - Forgetting `--no-recover` → stale results waste money.
 - Restarting an interrupted `--deep` call → wastes $2-5, response is still completing remotely.
-- Assuming this doc's fleet is current → the CONFIG is the truth (`~/.config/llm/dual-pro-config.json`). Check `bun llm pro --help`, and use `--no-challenger` / `--model` when cost matters.
+- Assuming this doc's fleet is current → the CONFIG is the truth (`~/.config/llm/dual-pro-config.json`). Check `bun --no-env-file llm pro --help`, and use `--no-challenger` / `--model` when cost matters.
 
 ## Companion docs (multi-package review rounds)
 
