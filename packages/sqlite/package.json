@@ -34,9 +34,9 @@
     "test": "bunx --bun vitest run"
   },
   "devDependencies": {
-    "tsdown": "0.23.7",
+    "tsdown": "0.23.8",
     "typescript": "6.0.3",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   },
   "tsdown": {
     "clean": true,
