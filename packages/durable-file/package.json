@@ -59,7 +59,7 @@
     "@bearly/flock": "workspace:*"
   },
   "devDependencies": {
-    "@types/bun": "1.4.3",
+    "@types/bun": "1.4.4",
     "removely": "workspace:*",
     "tsdown": "0.23.7",
     "typescript": "6.0.3",
