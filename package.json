@@ -50,17 +50,17 @@
     "fix": "oxfmt --write ."
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "4.0.71",
-    "@ai-sdk/google": "4.0.87",
-    "@ai-sdk/openai": "4.0.83",
-    "@ai-sdk/openai-compatible": "3.0.62",
-    "@ai-sdk/perplexity": "5.0.5",
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@ai-sdk/anthropic": "4.0.115",
+    "@ai-sdk/google": "4.0.133",
+    "@ai-sdk/openai": "4.0.130",
+    "@ai-sdk/openai-compatible": "3.0.100",
+    "@ai-sdk/perplexity": "5.0.42",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@silvery/commander": "0.26.0",
     "@termless/core": "0.10.2",
     "@termless/xtermjs": "0.10.2",
-    "ai": "7.0.126",
-    "commander": "^15.0.0",
+    "ai": "7.1.1",
+    "commander": "15.1.0",
     "git-super": "0.10.0",
     "loggily": "0.13.0",
     "openai": "^6.46.0",
@@ -69,10 +69,10 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
-    "oxfmt": "0.76.0",
+    "@types/bun": "1.4.5",
+    "oxfmt": "0.82.0",
     "typescript": "6.0.3",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   },
   "engines": {
     "bun": ">=1.3.13",
