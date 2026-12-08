@@ -1312,6 +1312,39 @@ function owningRepository(
   return { root: join(gitRoot, owner.path), gitlinkPath: path.slice(owner.path.length + 1) }
 }
 
+/**
+ * Local proof that `commit` at component `path` was published: the root's `refs/remotes/origin/main` pins it, read
+ * through each owning component's pinned tree. A component's main advances only through the root queue's merge, which
+ * publishes it, so a pin on the root's fetched main is publication evidence that needs no remote. Seats may not query
+ * GitHub at all (their gitconfig refuses every GitHub URL, ag 52c8ed94b), so this is their evidence. Returns the
+ * evidence as a sentence, or undefined when the root's main does not pin exactly this commit.
+ */
+export async function pinnedByOriginMain(
+  gitRoot: string,
+  components: readonly ConsultedRepository[],
+  path: string,
+  commit: string,
+): Promise<string | undefined> {
+  const owners = components
+    .filter((entry) => entry.path !== "." && path.startsWith(`${entry.path}/`))
+    .sort((a, b) => a.path.length - b.path.length)
+  let repository = gitRoot
+  let rev = "refs/remotes/origin/main"
+  let prefix = ""
+  for (const step of [...owners.map((entry) => entry.path), path]) {
+    const relative = prefix === "" ? step : step.slice(prefix.length + 1)
+    const pinned = await $`git -C ${repository} rev-parse --verify --quiet ${`${rev}:${relative}`}`.quiet().nothrow()
+    const sha = pinned.stdout.toString().trim()
+    if (pinned.exitCode !== 0 || sha === "") return undefined
+    repository = join(gitRoot, step)
+    rev = sha
+    prefix = step
+  }
+  return rev === commit
+    ? `${commit} is pinned by ${gitRoot} refs/remotes/origin/main, so the root queue published it`
+    : undefined
+}
+
 async function checkUnpushedSubmodules(gitRoot: string, components: readonly ConsultedRepository[]): Promise<void> {
   info("Checking submodule commits are published on current remotes...")
   const submodules = components.filter((entry) => entry.path !== ".").map((entry) => entry.path)
@@ -1323,7 +1356,17 @@ async function checkUnpushedSubmodules(gitRoot: string, components: readonly Con
       const lsTree = await $`git -C ${owner.root} ls-tree HEAD ${owner.gitlinkPath}`.quiet()
       const expectedCommit = lsTree.stdout.toString().split(/\s+/u)[2]
       if (!expectedCommit) throw new Error(`Missing selected gitlink for ${submodule} in ${owner.root}`)
-      return (await commitExistsOnRemote(subPath, expectedCommit)) ? undefined : { submodule, expectedCommit }
+      let published: boolean
+      try {
+        published = await commitExistsOnRemote(subPath, expectedCommit)
+      } catch (unavailable) {
+        const evidence = await pinnedByOriginMain(gitRoot, components, submodule, expectedCommit)
+        if (evidence === undefined) throw unavailable
+        const why = unavailable instanceof Error ? unavailable.message : String(unavailable)
+        info(`${submodule}: its remote did not answer (${why}); ${evidence}`)
+        return undefined
+      }
+      return published ? undefined : { submodule, expectedCommit }
     }),
   )
   const unpushed = observations.filter((row) => row !== undefined)
