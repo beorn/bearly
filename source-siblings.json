@@ -9,7 +9,7 @@
     {
       "name": "loggily",
       "repository": "beorn/loggily",
-      "commit": "55bdc5a0f5604edb8947c4a295c5f00593030f93",
+      "commit": "dcd22a3d660b2980ed5de038d98955ca4116953c",
       "pack": true
     },
     {
