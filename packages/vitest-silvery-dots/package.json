@@ -45,7 +45,7 @@
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
-    "loggily": "0.13.0"
+    "loggily": "0.14.0"
   },
   "devDependencies": {
     "tsdown": "0.23.8"
