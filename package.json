@@ -61,7 +61,7 @@
     "@termless/xtermjs": "0.11.0",
     "ai": "7.1.1",
     "commander": "15.1.0",
-    "git-super": "0.10.0",
+    "git-super": "0.11.0",
     "loggily": "0.14.0",
     "openai": "^6.46.0",
     "removely": "workspace:*",
