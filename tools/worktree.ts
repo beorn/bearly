@@ -2673,9 +2673,20 @@ async function readStorelessRepository(
   const recorded = await preserveGit(parentRoot, ["rev-parse", "--verify", `HEAD:${relative}`])
   // The child's store lives under the slot's admin dir and dies with it (@cto 9c3e7f17): a branch, tag or stash
   // carrying a commit that neither the recorded pin nor a remote reaches is lost even when HEAD is clean on the pin.
+  // #42702: gitomic's refs/gitomic/fetched/** is a copy of what a remote advertised, like refs/remotes/** (git-super
+  // retention-custody FETCHED_NAMESPACES, @cto 37792), so a commit only it reaches is not lost with the slot.
   const unreached =
     dirtyLines.length === 0 && head === recorded
-      ? await preserveGit(repo.root, ["rev-list", "-n", "1", "--all", "--not", "--remotes", recorded])
+      ? await preserveGit(repo.root, [
+          "rev-list",
+          "-n",
+          "1",
+          "--all",
+          "--not",
+          "--remotes",
+          "--glob=refs/gitomic/fetched/*",
+          recorded,
+        ])
       : null
   if (unreached === "") {
     return {
@@ -2689,7 +2700,7 @@ async function readStorelessRepository(
       ? `has ${dirtyLines.split("\n").length} uncommitted path(s)`
       : head !== recorded
         ? `is at ${head.slice(0, 12)}, off its recorded pin ${recorded.slice(0, 12)}`
-        : `holds commits on local refs that neither its recorded pin nor a remote reaches (${unreached?.slice(0, 12)})`
+        : `holds commits on local refs that neither its recorded pin nor a remote copy (refs/remotes/**, refs/gitomic/fetched/**) reaches (${unreached?.slice(0, 12)})`
   throw new Error(
     `preserve: primary submodule store ${storeless} is not initialized and ${repo.path} ${holds}; no worktree was removed`,
   )

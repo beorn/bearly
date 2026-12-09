@@ -1573,6 +1573,36 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
+  /** @failure preserve refuses a storeless child whose only commits past its pin sit on gitomic's fetched copy of its
+   * origin (refs/gitomic/fetched/**): a copy of what somebody else publishes, like refs/remotes/** (git-super
+   * retention-custody, @cto 37792), so nothing dies with the slot. Measured #42702: three /hh/var/wt slots with
+   * vendor/terminfo.dev, after Terminfo left the code repository, held 211-217 such commits and could not be removed.
+   * @level l2 @consumer #42702 bun worktree remove @testonly none */
+  test("42702: a storeless child clean on its pin whose extra commits are on gitomic's fetched origin copy is skipped and named", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    const child = join(worktreePath, "vendor/sub")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
+      const childHead = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
+      const fetched = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m fetched`.text()).trim()
+      await $`git -C ${child} update-ref refs/gitomic/fetched/origin/heads/main ${fetched}`.quiet()
+      const childRefs = await $`git -C ${child} show-ref`.text()
+      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+      mkdirSync(join(mainRepo, "vendor/sub"))
+      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
+      expect(result.preserved).toBe(true)
+      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub", head: childHead })])
+      expect(result.skipped?.[0]?.reason).toContain("no primary store")
+      expect(await $`git -C ${child} show-ref`.text()).toBe(childRefs)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
   // #42593: reset --force recreates (deletes) the tree's own branch, the only place its unsaved work may be kept, so
   // it refuses over that work instead of saving a refs/archive copy. The work stays exactly where it was.
   test("reset --force REFUSES over uncommitted work and keeps the slot, its dirt and its branch (does not discard)", async () => {
