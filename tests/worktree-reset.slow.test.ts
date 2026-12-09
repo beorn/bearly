@@ -7,7 +7,8 @@
  *   3. Make uncommitted modifications in the worktree.
  *   4. Add a local commit ahead of origin/main in the worktree.
  *   5. Call resetWorktree(name, { force: true }).
- *   6. Verify the worktree dir exists, status is clean, branch tip matches origin/main.
+ *   6. #42593: reset --force recreates the slot's own branch, the only place its unsaved work may be kept, so over
+ *      that work it refuses before any ref write; a slot with nothing unsaved resets clean to origin/main.
  *
  * Marked .slow because it shells out to git and does real filesystem work.
  */
@@ -36,6 +37,17 @@ async function initRepo(path: string): Promise<void> {
 
 async function commitAll(path: string, message: string): Promise<void> {
   await $`cd ${path} && git add -A && git commit -qm ${message}`.quiet()
+}
+
+/** Push one commit ahead of origin/main to origin/<branch> from a separate clone (another agent's stale push). */
+async function publishStaleCommit(upstream: string, branch: string, file: string, body: string): Promise<void> {
+  const publisher = join(sandbox, `publisher-${branch.replaceAll("/", "-")}`)
+  await $`git clone -q ${upstream} ${publisher}`.quiet()
+  await $`git -C ${publisher} config user.email t@t`.quiet()
+  await $`git -C ${publisher} config user.name t`.quiet()
+  writeFileSync(join(publisher, file), body)
+  await commitAll(publisher, "stale prior-agent commit")
+  await $`git -C ${publisher} push -q origin ${`HEAD:refs/heads/${branch}`}`.quiet()
 }
 
 beforeEach(() => {
@@ -215,8 +227,10 @@ describe("worktree reset round-trip", () => {
 
   // #26139: the same recovery contract must hold at the exact registered path;
   // legacy-only round trips miss a reset recreating a differently named folder.
+  // #42593 (@cto ec4d8055): unsaved work is kept only on the tree's own issue branch, never a refs/archive copy, and
+  // reset --force recreates (deletes) that branch, so over uncommitted + ahead work it refuses before any ref write.
   test.each(["legacy", "relocated"] as const)(
-    "reset --force at %s path PRESERVES uncommitted + ahead commits in published archives, leaves a clean slot at origin/main",
+    "reset --force at %s path REFUSES over uncommitted + ahead work and keeps the slot, its dirt and its branch",
     async (location) => {
       const mainRepo = join(sandbox, "main")
 
@@ -245,6 +259,8 @@ describe("worktree reset round-trip", () => {
         writeFileSync(join(worktreePath, "ahead.txt"), "ahead\n")
         await $`cd ${worktreePath} && git add ahead.txt && git commit -qm "local-only commit"`.quiet()
         writeFileSync(join(worktreePath, "uncommitted.txt"), "dirt-after-commit\n")
+        const aheadTip = (await $`git -C ${worktreePath} rev-parse HEAD`.text()).trim()
+        const branch = (await $`git -C ${worktreePath} symbolic-ref --short HEAD`.text()).trim()
 
         // Sanity-check pollution
         const dirtyBefore = await $`cd ${worktreePath} && git status --short`.text()
@@ -262,47 +278,24 @@ describe("worktree reset round-trip", () => {
         await resetWorktree(worktreeName, { ...resetOptions, admitOnly: true })
         expect(await $`git -C ${mainRepo} show-ref`.text()).toBe(refsBeforeAdmit)
         expect(readFileSync(join(worktreePath, "uncommitted.txt"), "utf8")).toBe("dirt-after-commit\n")
-        await resetWorktree(worktreeName, resetOptions)
+        const originBefore = await $`git -C ${upstreamRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()
+        await expect(resetWorktree(worktreeName, resetOptions)).rejects.toThrow(
+          "this step would delete that branch; no refs written",
+        )
 
-        // Worktree still exists
+        // The work is NOT gone and nothing was written (L5: no destructive step discards): the slot still holds the
+        // exact uncommitted content and the ahead commit, on its own branch.
         expect(existsSync(worktreePath)).toBe(true)
-        if (location === "relocated") {
-          expect(existsSync(join(sandbox, "main-wt3"))).toBe(false)
-          expect((await $`cd ${worktreePath} && git branch --show-current`.text()).trim()).toBe("wt3")
-        }
-
-        // Worktree is clean
-        const dirtyAfter = await $`cd ${worktreePath} && git status --short`.text()
-        expect(dirtyAfter.trim()).toBe("")
-
-        // Worktree HEAD is at origin/main (zero commits ahead)
-        const aheadAfter = parseInt(
-          (await $`cd ${worktreePath} && git rev-list --count origin/main..HEAD`.text()).trim(),
-          10,
+        if (location === "relocated") expect(existsSync(join(sandbox, "main-wt3"))).toBe(false)
+        expect(readFileSync(join(worktreePath, "uncommitted.txt"), "utf8")).toBe("dirt-after-commit\n")
+        expect(readFileSync(join(worktreePath, "ahead.txt"), "utf8")).toBe("ahead\n")
+        expect((await $`git -C ${worktreePath} symbolic-ref --short HEAD`.text()).trim()).toBe(branch)
+        expect((await $`git -C ${mainRepo} rev-parse ${`refs/heads/${branch}`}`.text()).trim()).toBe(aheadTip)
+        expect(await $`git -C ${mainRepo} show-ref`.text()).toBe(refsBeforeAdmit)
+        expect(await $`git -C ${upstreamRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(
+          originBefore,
         )
-        expect(aheadAfter).toBe(0)
-
-        // The fresh slot no longer carries the old files (recreated at origin/main)…
-        expect(existsSync(join(worktreePath, "uncommitted.txt"))).toBe(false)
-        expect(existsSync(join(worktreePath, "ahead.txt"))).toBe(false)
-
-        // …but the work is NOT gone — it was preserved in published archive custody.
-        // (L5: no destructive step discards). The snapshot recovers the exact
-        // uncommitted content, and its history carries the ahead commit + file.
-        const refsOut = (
-          await $`cd ${mainRepo} && git for-each-ref --format=${"%(refname)"} ${"refs/archive/*/worktree/" + worktreeName + "-preserve-*"}`.text()
-        )
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-        expect(refsOut.length).toBe(1)
-        const preserveRef = refsOut[0]!
-        const localSnapshot = (await $`git -C ${mainRepo} rev-parse ${preserveRef}`.text()).trim()
-        expect((await $`git -C ${upstreamRepo} rev-parse ${preserveRef}`.text()).trim()).toBe(localSnapshot)
-        const recoveredDirt = await $`cd ${mainRepo} && git show ${preserveRef}:uncommitted.txt`.text()
-        expect(recoveredDirt).toBe("dirt-after-commit\n")
-        const recoveredAhead = await $`cd ${mainRepo} && git show ${preserveRef}:ahead.txt`.text()
-        expect(recoveredAhead).toBe("ahead\n")
+        expect((await $`git -C ${mainRepo} for-each-ref --format=${"%(refname)"} refs/archive`.text()).trim()).toBe("")
       } finally {
         process.chdir(origCwd)
       }
@@ -386,7 +379,9 @@ describe("worktree reset round-trip", () => {
     }
   }, 30_000)
 
-  test("reset --save-ahead-as <slug> publishes an archive of ahead commits before discarding", async () => {
+  // #42593 (@cto ec4d8055): --save-ahead-as only labels the preserve; ahead commits are kept only on the tree's own
+  // branch, which reset --force recreates, so it refuses instead of publishing an archive and discarding.
+  test("reset --save-ahead-as <slug> REFUSES over ahead commits instead of archiving them, and keeps them", async () => {
     const mainRepo = join(sandbox, "main")
 
     await initRepo(mainRepo)
@@ -412,41 +407,37 @@ describe("worktree reset round-trip", () => {
 
       const aheadTipSha = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
       expect(aheadTipSha.length).toBe(40)
+      const branch = (await $`git -C ${worktreePath} symbolic-ref --short HEAD`.text()).trim()
+      const refsBefore = await $`git -C ${mainRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()
+      const originBefore = await $`git -C ${upstreamRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()
 
-      // Reset with save-ahead — the slug labels the published archive.
-      await resetWorktree(worktreeName, {
-        force: true,
-        saveAheadAs: "demo",
-        install: false,
-        direnv: false,
-        hooks: false,
-      })
+      await expect(
+        resetWorktree(worktreeName, {
+          force: true,
+          saveAheadAs: "demo",
+          install: false,
+          direnv: false,
+          hooks: false,
+        }),
+      ).rejects.toThrow("this step would delete that branch; no refs written")
 
-      // The archive exists locally and at origin with the exact pre-reset tip.
-      const saveRefs = (
-        await $`git -C ${mainRepo} for-each-ref --format=${"%(refname)"} ${"refs/archive/*/worktree/demo-*"}`.text()
+      // No archive and no wip/<slug> branch anywhere; nothing pushed; no ref moved.
+      expect((await $`git -C ${mainRepo} for-each-ref --format=${"%(refname)"} refs/archive`.text()).trim()).toBe("")
+      expect((await $`git -C ${upstreamRepo} for-each-ref --format=${"%(refname)"} refs/archive`.text()).trim()).toBe(
+        "",
       )
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-      expect(saveRefs.length).toBe(1)
-      const saveRef = saveRefs[0]!
-      expect((await $`git -C ${mainRepo} rev-parse ${saveRef}`.text()).trim()).toBe(aheadTipSha)
-      expect((await $`git -C ${upstreamRepo} rev-parse ${saveRef}`.text()).trim()).toBe(aheadTipSha)
-
-      // The archive contains both ahead commits.
-      const saveLog = await $`git -C ${mainRepo} log ${saveRef} --format='%s' -3`.text()
-      expect(saveLog).toContain("ahead-commit-1")
-      expect(saveLog).toContain("ahead-commit-2")
-
-      // Worktree is fresh (0 ahead of origin/main, ahead files gone)
-      const aheadAfter = parseInt(
-        (await $`cd ${worktreePath} && git rev-list --count origin/main..HEAD`.text()).trim(),
-        10,
+      expect(await $`git -C ${mainRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(refsBefore)
+      expect(await $`git -C ${upstreamRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(
+        originBefore,
       )
-      expect(aheadAfter).toBe(0)
-      expect(existsSync(join(worktreePath, "ahead1.txt"))).toBe(false)
-      expect(existsSync(join(worktreePath, "ahead2.txt"))).toBe(false)
+
+      // Both ahead commits are still on the slot's branch and in the slot.
+      expect((await $`git -C ${mainRepo} rev-parse ${`refs/heads/${branch}`}`.text()).trim()).toBe(aheadTipSha)
+      const log = await $`git -C ${mainRepo} log ${`refs/heads/${branch}`} --format=%s -3`.text()
+      expect(log).toContain("ahead-commit-1")
+      expect(log).toContain("ahead-commit-2")
+      expect(existsSync(join(worktreePath, "ahead1.txt"))).toBe(true)
+      expect(existsSync(join(worktreePath, "ahead2.txt"))).toBe(true)
     } finally {
       process.chdir(origCwd)
     }
@@ -470,15 +461,16 @@ describe("worktree reset round-trip", () => {
 
       await createWorktree(worktreeName, undefined, { install: false, direnv: false, hooks: false })
 
-      // Make a stale ahead commit in the worktree, then push it to origin/<name>
-      // so origin has divergent history. This is the scenario --retarget-origin
-      // is designed to resolve.
-      writeFileSync(join(worktreePath, "ahead.txt"), "stale\n")
-      await $`cd ${worktreePath} && git add ahead.txt && git commit -qm "stale ahead"`.quiet()
+      // Publish a stale ahead commit to origin/<name> so origin has divergent
+      // history. This is the scenario --retarget-origin is designed to resolve.
+      // #42593: it is published from a separate clone, so the slot itself holds
+      // no unsaved work (reset --force recreates the slot's branch and refuses
+      // over unsaved work); only origin/<name> diverges.
       // The actual branch name depends on createWorktree's policy — pool slots
       // (wtN) get a plain name, other names get `feat/<name>`. Read it back.
       const branchName = (await $`cd ${worktreePath} && git rev-parse --abbrev-ref HEAD`.text()).trim()
-      await $`cd ${worktreePath} && git push -q origin HEAD:refs/heads/${branchName}`.quiet()
+      await publishStaleCommit(upstreamRepo, branchName, "ahead.txt", "stale\n")
+      await $`git -C ${mainRepo} fetch -q origin`.quiet()
 
       // Verify origin/<branch> is ahead of origin/main before reset
       const aheadBefore = parseInt(
@@ -550,11 +542,12 @@ describe("worktree reset round-trip", () => {
 
       // Create slot wt3 once and pollute origin/wt3 with an ahead commit,
       // simulating a prior agent that pushed slot WIP. This is what causes
-      // the silent-no-op on a future reset.
+      // the silent-no-op on a future reset. #42593: the prior agent's commit
+      // comes from its own clone, so this slot holds no unsaved work for
+      // reset --force (which recreates the slot's branch) to refuse over.
       await createWorktree(worktreeName, undefined, { install: false, direnv: false, hooks: false })
-      writeFileSync(join(worktreePath, "stale.txt"), "ahead-from-prior-agent\n")
-      await $`cd ${worktreePath} && git add stale.txt && git commit -qm "stale prior-agent commit"`.quiet()
-      await $`cd ${worktreePath} && git push -q origin HEAD:refs/heads/${worktreeName}`.quiet()
+      await publishStaleCommit(upstreamRepo, worktreeName, "stale.txt", "ahead-from-prior-agent\n")
+      await $`git -C ${mainRepo} fetch -q origin`.quiet()
 
       // Confirm the stale state on origin/wt3 (one commit ahead of origin/main).
       const originAhead = parseInt(

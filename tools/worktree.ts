@@ -57,7 +57,6 @@ import { ensureCommitObject } from "git-super/objects"
 import { createLocalGitWorktreeStore, type WorktreeAdd } from "git-super/worktree"
 import { superStatus, type ConsultedRepository } from "git-super/status"
 import { remoteContainsCommit, superPush } from "git-super/push"
-import { archiveRefFor, ensureArchiveRef } from "git-super/archive-ref"
 import { clearedByIdentity, inspectProcessCwds, type ProcessCwdProjection } from "removely"
 
 // ANSI colors
@@ -2468,6 +2467,11 @@ export interface PreserveOptions {
    */
   includeAhead?: boolean
   /**
+   * #42593: the caller deletes the root branch after this preserve (remove --delete-branch, reset). Root work then has
+   * no branch to stay on, so a no-destination preserve refuses. The preserve verb deletes nothing and leaves it unset.
+   */
+  deletesBranch?: boolean
+  /**
    * Suppress the loud recovery-ref print. The CLI `preserve` verb sets this so
    * it can emit its own receipt (JSON on `--json`) on stdout with no human block
    * ahead of it. remove and reset leave it unset and keep the print.
@@ -2552,6 +2556,64 @@ async function requirePreserveAncestor(
   }
 }
 
+/**
+ * #42593 (@cto ec4d8055): the one branch a no-destination preserve keeps work on — the tree's own attached issue
+ * branch, the same name in every store that needs custody. Refuses by name, before any write, when the tree is
+ * detached or on its default branch, or when a store already holds that name at a tip the work does not extend
+ * (never forced, never a suffixed name).
+ */
+async function localCustodyBranch(
+  worktreePath: string,
+  repositories: ReadonlyArray<{ path: string; root: string; primary: string; head: string }>,
+  required: ReadonlySet<string>,
+): Promise<string> {
+  const held = [...required].join(", ")
+  const attached = await safeExec($`git -C ${worktreePath} symbolic-ref -q HEAD`)
+  if (attached.exitCode > 1) {
+    throw new Error(`preserve: cannot read the attached branch of ${worktreePath}: ${gitCommandError(attached)}`)
+  }
+  const ref = attached.exitCode === 0 ? attached.stdout.trim() : ""
+  const defaultRef = await safeExec($`git -C ${worktreePath} symbolic-ref -q refs/remotes/origin/HEAD`)
+  const defaultBranch =
+    defaultRef.exitCode === 0 ? defaultRef.stdout.trim().replace(/^refs\/remotes\/origin\//u, "") : "main"
+  const branch = ref.replace(/^refs\/heads\//u, "")
+  if (!ref.startsWith("refs/heads/") || branch === "main" || branch === defaultBranch) {
+    throw new Error(
+      `preserve: ${worktreePath} is ${ref === "" ? "detached" : `on ${branch}`} and holds unsaved work in ${held}; ` +
+        "no refs written (preserve keeps work only on the tree's issue branch, never a refs/archive copy). Attach it to " +
+        "its issue branch (yrd env bind <path> --issue <ref>) and retry, land it with yrd submit, or retire it with " +
+        "remove --drop-decided <issue> once its issue records the attested finding",
+    )
+  }
+  for (const repo of repositories) {
+    if (repo.path === "." || !required.has(repo.path)) continue
+    const existing = await preserveOptionalRef(repo.primary, ref)
+    if (existing === null || existing === repo.head) continue
+    if ((await preserveCommonStore(repo.primary)) !== (await preserveCommonStore(repo.root))) {
+      await ensureCommitObject({ repository: repo.primary, remote: repo.root, commit: repo.head, anchor: false })
+    }
+    try {
+      await requirePreserveAncestor(repo.primary, existing, repo.head, "issue branch", ref)
+    } catch (cause) {
+      throw new Error(
+        `${cause instanceof Error ? cause.message : String(cause)}; ${repo.path} already has ${branch} at ${existing}, ` +
+          `which ${repo.head} does not extend; no refs written. Reconcile that branch, or land the work with yrd submit`,
+        { cause },
+      )
+    }
+  }
+  return ref
+}
+
+/** Every override already equals the gitlink HEAD records: a snapshot would only repeat HEAD. */
+async function gitlinksRecorded(repo: string, gitlinks: ReadonlyMap<string, string>): Promise<boolean> {
+  for (const [path, sha] of gitlinks) {
+    const recorded = await safeExec($`git -C ${repo} rev-parse --verify --quiet ${`HEAD:${path}`}`)
+    if (recorded.exitCode !== 0 || recorded.stdout.trim() !== sha) return false
+  }
+  return true
+}
+
 /** Preservation reads and writes must never turn a failed Git command into empty state. */
 async function preserveGit(repo: string, args: string[]): Promise<string> {
   const result = await safeExec($`git -C ${repo} ${args}`)
@@ -2574,31 +2636,6 @@ async function aheadMergedByPatch(repo: string, target: string, head: string): P
   const cherry = await preserveGit(repo, ["cherry", target, head])
   const lines = cherry.split("\n").filter((line) => line !== "")
   return lines.length > 0 && lines.every((line) => line.startsWith("- "))
-}
-
-/** Record recovery refs even when Git reports failure after its atomic ref write. */
-async function writeRecoveryRef(
-  repo: string,
-  ref: string,
-  sha: string,
-  written: { repo: string; ref: string; sha: string }[],
-): Promise<void> {
-  try {
-    const result = ensureArchiveRef(repo, ref, sha)
-    if (!result.ok) throw new Error(`preserve: archive update-ref/readback for ${ref} in ${repo}: ${result.reason}`)
-  } catch (cause) {
-    const received = await safeExec($`git -C ${repo} rev-parse --verify --quiet ${ref + "^{commit}"}`)
-    if (received.exitCode === 0) {
-      written.push({ repo, ref, sha: received.stdout.trim() })
-    } else if (received.exitCode !== 1 || received.stdout !== "" || received.stderr !== "") {
-      const failure = cause instanceof Error ? cause.message : String(cause)
-      throw new Error(`${failure}; cannot inspect recovery ref ${ref} in ${repo}: ${gitCommandError(received)}`, {
-        cause,
-      })
-    }
-    throw cause
-  }
-  written.push({ repo, ref, sha })
 }
 
 /**
@@ -2684,8 +2721,6 @@ export async function preserveSlotState(
   const recoverySlot = slotNameFromResolvedPath(gitRoot, worktreePath)
   const stamp = opts.stamp ?? preserveStamp()
   const label = opts.label ?? `${recoverySlot}-preserve-${stamp}`
-  const date = new Date().toISOString().slice(0, 10)
-  assertValidPreserveRef(archiveRefFor(`${label}-snapshot`, "worktree", date), gitRoot)
   let refShort: string | undefined
   void slotName
 
@@ -2855,6 +2890,18 @@ export async function preserveSlotState(
       }
     }
   }
+  // #42593 (@cto ec4d8055): with no selected destination, unsaved work is kept on the tree's own issue branch, local
+  // only, in every store that needs it: one real branch per issue, never a refs/archive copy and never a push (Yrd is
+  // the only publisher). Every refusal here comes before the first write.
+  const custody =
+    destinations === undefined ? await localCustodyBranch(worktreePath, repositories, required) : undefined
+  if (destinations === undefined && opts.deletesBranch === true && required.has(".")) {
+    throw new Error(
+      `preserve: ${worktreePath} holds unsaved or unlanded work (${reason}) on ${custody}, and this step would delete ` +
+        `that branch; no refs written. Land it with yrd submit, or retire it with remove --drop-decided <issue> once ` +
+        `its issue records the attested finding`,
+    )
+  }
   if (opts.validateOnly === true) return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
   const preservedSubs: PreservedSubmodule[] = []
   const overrides = new Map<string, Map<string, string>>()
@@ -2872,40 +2919,36 @@ export async function preserveSlotState(
           : opts.excludedSubmodules
               ?.filter((path) => path.startsWith(`${repo.path}/`))
               .map((path) => path.slice(repo.path.length + 1))
+      const message =
+        custody === undefined
+          ? `preserve ${label} (${repo.path})`
+          : `snapshot of unsaved work: ${custody.replace(/^refs\/heads\//u, "")} from ${worktreePath} (${repo.path})`
       const snapshot =
-        repo.dirty || gitlinks !== undefined
-          ? await snapshotDirtyRepo(repo.root, `preserve ${label} (${repo.path})`, gitlinks, localExclusions)
+        repo.dirty || (gitlinks !== undefined && !(await gitlinksRecorded(repo.root, gitlinks)))
+          ? await snapshotDirtyRepo(repo.root, message, gitlinks, localExclusions)
           : { sha: repo.head, unmerged: [] }
       const saved = snapshot.sha
       const destination = destinations?.get(repo.path)
-      const refFull = destination?.ref ?? archiveRefFor(`${label}-${saved}`, "worktree", date)
+      const refFull = destination?.ref ?? custody
+      if (refFull === undefined) throw new Error("preserve: no custody branch was chosen; no refs written")
       for (const entry of snapshot.unmerged) unmergedPaths.push({ repo: repo.path, ...entry })
       if (destination === undefined) {
-        const refRepo = repo.path === "." ? gitRoot : repo.root
-        await writeRecoveryRef(refRepo, refFull, saved, written)
-        if (refRepo !== repo.primary) {
+        // #42593: a local fast-forward of the issue branch in the durable (primary) store; nothing is pushed.
+        if ((await preserveCommonStore(repo.primary)) !== (await preserveCommonStore(repo.root))) {
           await ensureCommitObject({ repository: repo.primary, remote: repo.root, commit: saved, anchor: false })
-          await writeRecoveryRef(repo.primary, refFull, saved, written)
         }
-        // A clean push acknowledgement is not a separate read of the destination.
-        // Repeating the create-only operation reads identical custody as unchanged;
-        // an unreadable or conflicting destination retains the source.
-        for (const phase of ["publication", "readback"]) {
-          const publication = await superPush({
-            repo: repo.primary,
-            remote: "origin",
-            refspecs: [`${saved}:${refFull}`],
-            forceWithLease: [`${refFull}:`],
-            recurseSubmodules: "check",
-          })
-          if (
-            (publication.state !== "updated" && publication.state !== "unchanged") ||
-            (phase === "readback" && publication.state !== "unchanged")
-          ) {
-            throw new Error(
-              `preserve: archive publication/readback (${phase}) failed in ${repo.primary} for ${refFull}@${saved}: ${JSON.stringify(publication)}`,
-            )
+        const old = await preserveOptionalRef(repo.primary, refFull)
+        if (old !== saved) {
+          if (old !== null) await requirePreserveAncestor(repo.primary, old, saved, "issue branch", refFull)
+          try {
+            await preserveGit(repo.primary, ["update-ref", refFull, saved, old ?? "0".repeat(saved.length)])
+          } catch (cause) {
+            if ((await preserveOptionalRef(repo.primary, refFull)) === saved) {
+              written.push({ repo: repo.primary, ref: refFull, sha: saved })
+            }
+            throw cause
           }
+          written.push({ repo: repo.primary, ref: refFull, sha: saved })
         }
       } else {
         const primaryStore = await preserveCommonStore(repo.primary)
@@ -3092,6 +3135,12 @@ export interface RemoveOptions {
   force?: boolean
   /** Fixed preserve ref slug (`wip/<label>`); default `wip/<slot>-preserve-<stamp>`. */
   preserveLabel?: string
+  /**
+   * #42593: retire WITHOUT preserving, because the owning issue carries an attested drop-decided finding for exactly
+   * this branch and tip (the caller proves the finding). Refuses unless the tree is on that branch at that tip and
+   * clean: the finding pins a tip, so it never covers uncommitted work.
+   */
+  discardAttested?: { branch: string; tip: string }
 }
 
 export interface ResolveTargetOptions {
@@ -3174,6 +3223,24 @@ async function removeWorktreeWithAdmission(
   const branchResult = await $`cd ${worktreePath} && git branch --show-current`.quiet()
   const branchName = branchResult.stdout.toString().trim()
 
+  const attested = options.discardAttested
+  if (attested !== undefined) {
+    // #42593: the finding authorizes dropping exactly this branch at exactly this tip, and nothing uncommitted.
+    const tip = (await $`git -C ${worktreePath} rev-parse --verify HEAD`.quiet().nothrow()).stdout.toString().trim()
+    if (branchName !== attested.branch || tip !== attested.tip) {
+      throw new Error(
+        `${worktreePath}: the drop-decided finding is for ${attested.branch}@${attested.tip}, and the tree is on ` +
+          `${branchName || "a detached HEAD"}@${tip || "<unreadable>"}; re-attest the current tip or keep the work; nothing was removed`,
+      )
+    }
+    if (force || reset !== undefined || deleteBranch) {
+      throw new Error(
+        `${worktreePath}: a drop-decided retirement is a plain remove of a clean tree; --force, --delete-branch and reset ` +
+          "would reach past the attested tip; nothing was removed",
+      )
+    }
+  }
+
   // Check for uncommitted changes
   if (!force) {
     const status = await getWorktreeStatus(worktreePath, { excludedSubmodules: options.excludedSubmodules })
@@ -3236,19 +3303,36 @@ async function removeWorktreeWithAdmission(
     for (const line of describeModuleStores(inspection.moduleStores)) {
       info(`${line} (removal plan; nothing was pushed)`)
     }
+    // #42593: a preserve refusal (detached tree, a branch this step deletes, a component branch that does not extend)
+    // must surface here, before a caller acts on the admission, so run preserve's write-free validation too.
+    if (options.discardAttested === undefined) {
+      await preserveSlotState(worktreePath, slotNameFromResolvedPath(gitRoot, worktreePath), gitRoot, {
+        label: preserveLabel,
+        includeAhead: deleteBranch,
+        deletesBranch: deleteBranch,
+        validateOnly: true,
+        quiet: true,
+      })
+    }
     return
   }
 
   // PRESERVE-FIRST (L5): before ANY destructive step, snapshot dirty
   // working-tree state (incl. submodule dirt) and — when the branch will be
-  // deleted — ahead-of-origin/main commits, to a durable `wip/…` ref. This is
+  // deleted — ahead-of-origin/main commits, onto the tree's own issue branch (#42593). This is
   // the choke point every removal (direct + via resetWorktree) flows through,
   // so no `git worktree remove --force` can silently discard the 21102 class.
-  await preserveSlotState(worktreePath, slotNameFromResolvedPath(gitRoot, worktreePath), gitRoot, {
-    label: preserveLabel,
-    includeAhead: deleteBranch,
-    excludedSubmodules: options.excludedSubmodules,
-  })
+  // The one exception is an attested drop (#42593), checked above: that work was decided away, so nothing is kept.
+  if (attested === undefined) {
+    await preserveSlotState(worktreePath, slotNameFromResolvedPath(gitRoot, worktreePath), gitRoot, {
+      label: preserveLabel,
+      includeAhead: deleteBranch,
+      deletesBranch: deleteBranch,
+      excludedSubmodules: options.excludedSubmodules,
+    })
+  } else {
+    warn(`Retiring ${worktreePath} without preserving: drop decided for ${attested.branch}@${attested.tip}`)
+  }
 
   // Kill any `dolt sql-server` rooted in this worktree BEFORE touching the
   // filesystem. Those daemons reparent to launchd and would otherwise outlive
@@ -4095,6 +4179,7 @@ const SUBCOMMAND_SPECS: Record<string, SubcommandSpec> = {
       "--preserve-label": { value: true },
       "--regenerates": { value: true },
       "--exclude-submodule": { value: true },
+      "--discard-attested": { value: true },
     },
   },
   rm: {
@@ -4108,6 +4193,7 @@ const SUBCOMMAND_SPECS: Record<string, SubcommandSpec> = {
       "--preserve-label": { value: true },
       "--regenerates": { value: true },
       "--exclude-submodule": { value: true },
+      "--discard-attested": { value: true },
     },
   },
   reset: {
@@ -4268,6 +4354,16 @@ export function planCliInvocation(argv: string[]): CliPlan {
     case "rm": {
       const name = positionals[0]
       if (!name) return { action: "usage-error", message: "Usage: bun worktree remove <name>" }
+      const attested = values.get("--discard-attested")
+      const attestedMatch = attested === undefined ? null : /^(\S+)@([0-9a-f]{40})$/u.exec(attested)
+      if (attested !== undefined && attestedMatch === null) {
+        return {
+          action: "usage-error",
+          message: `--discard-attested takes <branch>@<40-hex tip>, got ${attested}`,
+        }
+      }
+      const discardAttested =
+        attestedMatch === null ? undefined : { branch: attestedMatch[1] ?? "", tip: attestedMatch[2] ?? "" }
       return {
         action: "remove",
         name,
@@ -4280,6 +4376,7 @@ export function planCliInvocation(argv: string[]): CliPlan {
           // Optional ref-naming label; undefined → the default
           // `wip/<slot>-preserve-<UTCstamp>` name (mirrors reset's --save-ahead-as).
           preserveLabel: values.get("--preserve-label"),
+          ...(discardAttested === undefined ? {} : { discardAttested }),
         },
       }
     }
