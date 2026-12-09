@@ -1737,6 +1737,66 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
+  /** @failure reset/remove writes a refs/archive copy of ahead commits whose patches main already holds, and on hab1
+   * the copy's publication is refused, so the removal fails and leaves the forbidden ref behind (#42528)
+   * @level l2 @consumer #42528 worktree remove on hab1 @testonly none */
+  test("reset --force writes no archive ref when every ahead commit has a patch-equivalent on origin/main (#42528)", async () => {
+    const mainRepo = await buildMain()
+    const slot = "wt6m"
+    const worktreePath = join(sandbox, "main-wt6m")
+    const origCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+
+      writeFileSync(join(worktreePath, "feature.txt"), "shipped\n")
+      await $`cd ${worktreePath} && git add feature.txt && git commit -qm "ahead work"`.quiet()
+      const aheadTip = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
+      // The same patch lands on main as a different commit (a queue recut), then main moves on.
+      await $`cd ${mainRepo} && git cherry-pick -x ${aheadTip}`.quiet()
+      writeFileSync(join(mainRepo, "later.txt"), "later\n")
+      await commitAll(mainRepo, "later on main")
+      await $`cd ${mainRepo} && git push -q origin main && git fetch -q origin`.quiet()
+
+      await resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
+
+      expect(await preserveRefs(mainRepo, slot)).toEqual([])
+      const aheadAfter = (await $`cd ${worktreePath} && git rev-list --count origin/main..HEAD`.text()).trim()
+      expect(aheadAfter).toBe("0")
+    } finally {
+      process.chdir(origCwd)
+    }
+  }, 60_000)
+
+  /** @failure an ahead commit whose change main lacks is treated as merged and dropped without a recovery ref
+   * @level l2 @consumer #42528 patch-id proof keeps unmerged work @testonly none */
+  test("reset --force still preserves when one ahead commit has no patch-equivalent on main (#42528)", async () => {
+    const mainRepo = await buildMain()
+    const slot = "wt6n"
+    const worktreePath = join(sandbox, "main-wt6n")
+    const origCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+
+      writeFileSync(join(worktreePath, "feature.txt"), "shipped\n")
+      await $`cd ${worktreePath} && git add feature.txt && git commit -qm "landed part"`.quiet()
+      const landed = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
+      writeFileSync(join(worktreePath, "unlanded.txt"), "only here\n")
+      await $`cd ${worktreePath} && git add unlanded.txt && git commit -qm "unlanded part"`.quiet()
+      const aheadTip = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
+      await $`cd ${mainRepo} && git cherry-pick -x ${landed} && git push -q origin main && git fetch -q origin`.quiet()
+
+      await resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
+
+      const refs = await preserveRefs(mainRepo, slot)
+      expect(refs.length).toBe(1)
+      expect((await $`cd ${mainRepo} && git rev-parse ${refs[0]!}`.text()).trim()).toBe(aheadTip)
+    } finally {
+      process.chdir(origCwd)
+    }
+  }, 60_000)
+
   /** @failure admission either ignores submodule dirt or writes recovery refs before actual removal
    * @level l2 @consumer #26139 remove admission and submodule recovery @testonly none */
   test("removeWorktree --force PRESERVES submodule-only dirt into the MAIN submodule store", async () => {

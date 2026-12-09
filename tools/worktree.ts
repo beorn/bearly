@@ -2561,6 +2561,21 @@ async function preserveGit(repo: string, args: string[]): Promise<string> {
   return result.stdout.trim()
 }
 
+/**
+ * #42528: commits ahead of `target` whose changes `target` already holds need no recovery ref. A queue recut lands
+ * the same patches under new SHAs, and preserving those copies wrote refs/archive refs that hab1 then refused to
+ * publish, so the removal failed and left them behind. Proof: every `git cherry` line is "-" (a patch-equivalent is
+ * on target) and no merge commit is ahead, because cherry lists no merges and a merge can hold the only copy of a
+ * change (@cto a11cee9d). A failed read throws by name; it never reads as merged.
+ */
+async function aheadMergedByPatch(repo: string, target: string, head: string): Promise<boolean> {
+  const merges = await preserveGit(repo, ["rev-list", "--merges", head, `^${target}`])
+  if (merges !== "") return false
+  const cherry = await preserveGit(repo, ["cherry", target, head])
+  const lines = cherry.split("\n").filter((line) => line !== "")
+  return lines.length > 0 && lines.every((line) => line.startsWith("- "))
+}
+
 /** Record recovery refs even when Git reports failure after its atomic ref write. */
 async function writeRecoveryRef(
   repo: string,
@@ -2720,7 +2735,7 @@ export async function preserveSlotState(
       if (includeAhead) {
         const count = await preserveGit(repo.root, ["rev-list", "--count", `${defaultTarget ?? "origin/main"}..HEAD`])
         if (!/^\d+$/.test(count)) throw new Error(`preserve: invalid ahead count in ${repo.root}: ${count}`)
-        ahead = Number(count) > 0
+        ahead = Number(count) > 0 && !(await aheadMergedByPatch(repo.root, defaultTarget ?? "origin/main", "HEAD"))
       }
     } else {
       const object = await safeExec($`git -C ${primary} rev-parse --verify --quiet ${head + "^{commit}"}`)
@@ -2743,7 +2758,7 @@ export async function preserveSlotState(
           if (ancestry.exitCode !== 0 && ancestry.exitCode !== 1) {
             throw new Error(`preserve: cannot prove ${head} reachable in ${primary}: ${gitCommandError(ancestry)}`)
           }
-          ahead = ancestry.exitCode === 1
+          ahead = ancestry.exitCode === 1 && !(await aheadMergedByPatch(primary, defaultTarget ?? primaryHead, head))
         }
       }
     }
