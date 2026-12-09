@@ -106,6 +106,10 @@ A list of async-fetched trees of plain values uses all four together. For React 
 | [`@bearly/flock`](packages/flock/)                   | Crash-safe fd-held file ownership for Bun             |
 | [vitest-silvery-dots](packages/vitest-silvery-dots/) | Streaming dot reporter for Vitest, built with Silvery |
 
+## Skills
+
+`skills/` holds standalone Claude Code skills. hh (hallohuman) keeps its own fork of `skills/big` in its root `.claude/skills/big` and no longer syncs from here, so edits do not flow in either direction.
+
 ## Development
 
 ```bash
