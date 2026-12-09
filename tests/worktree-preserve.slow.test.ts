@@ -9,13 +9,17 @@
  * dirty SUBMODULE, the class of loss the superproject snapshot alone misses.
  *
  * The L5 invariant proved here: NO destructive step ever loses dirty-or-ahead
- * state. Before removing/force-resetting a slot the tooling AUTO-preserves to a
- * durable `refs/archive/<date>/worktree/<label>-<snapshot>` ref (built from a temporary index —
- * never `git stash`), prints it loudly, and continues (exit 0, zero prompts).
+ * state. Before removing a slot the tooling AUTO-preserves onto the tree's OWN
+ * issue branch (#42593, @cto ec4d8055): a snapshot commit built from a temporary
+ * index (never `git stash`) advances that branch, local only, in every store that
+ * needs it; it prints the branch loudly and continues. It never writes a
+ * refs/archive ref and never pushes. A step that would delete that branch
+ * (reset --force, remove --delete-branch) or a detached tree REFUSES before any
+ * ref write and leaves the tree in place.
  * Fresh creation refuses an orphan slot ref with commits absent from its base;
  * choosing an exact destination does not authorize replacing that ref.
- * Submodule dirt is preserved into the MAIN submodule store so it survives the
- * per-worktree isolated-store teardown.
+ * Submodule dirt is preserved into the MAIN submodule store, on a branch of the
+ * same name, so it survives the per-worktree isolated-store teardown.
  *
  * Marked .slow because it shells out to git and does real filesystem work;
  * included in test:vendor / test:all but excluded from test:fast.
@@ -88,25 +92,48 @@ async function buildSubmoduleMain(nested = false): Promise<string> {
   return mainRepo
 }
 
-/** All preserve refs for a slot, in a repo (main or submodule). */
-async function preserveRefs(repo: string, slot: string): Promise<string[]> {
-  // Interpolate the pattern + format as JS strings so Bun's shell escapes them
-  // (no local glob expansion; git receives the literal `*` pattern).
-  const pattern = `refs/archive/*/worktree/${slot}-preserve-*`
-  const fmt = "%(refname)"
-  const res = await $`cd ${repo} && git for-each-ref --format=${fmt} ${pattern}`.nothrow().quiet()
+/** Every ref under refs/archive in a repo (main, submodule or origin). #42593: preserve never writes one. */
+async function archiveRefs(repo: string): Promise<string[]> {
+  const res = await $`git -C ${repo} for-each-ref --format=${"%(refname)"} refs/archive`.nothrow().quiet()
+  if (res.exitCode !== 0) throw new Error(`cannot list refs/archive in ${repo}: ${res.stderr.toString()}`)
   return res.stdout.toString().trim().split("\n").filter(Boolean)
 }
 
-/** Did any console.log line mention the preserve ref? (loud-print proof) */
-function loggedRef(): string | undefined {
-  for (const call of consoleLogSpy.mock.calls) {
-    const line = call.map((a: unknown) => String(a)).join(" ")
-    const m = /refs\/archive\/\S*preserve-\S+/.exec(line)
-    if (m) return m[0]
-  }
-  return undefined
+/** No refs/archive ref in any of these repositories. */
+async function expectNoArchive(...repos: string[]): Promise<void> {
+  for (const repo of repos) expect(await archiveRefs(repo), repo).toEqual([])
 }
+
+/** Every ref and its tip in a repo: the "nothing written / nothing pushed" witness. */
+async function allRefs(repo: string): Promise<string> {
+  return await $`git -C ${repo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()
+}
+
+/** The tip of a local branch, or null when that branch is absent. */
+async function branchTip(repo: string, branch: string): Promise<string | null> {
+  const res = await $`git -C ${repo} rev-parse --verify --quiet ${`refs/heads/${branch}^{commit}`}`.nothrow().quiet()
+  if (res.exitCode === 0) return res.stdout.toString().trim()
+  if (res.exitCode === 1) return null
+  throw new Error(`cannot read refs/heads/${branch} in ${repo}: ${res.stderr.toString()}`)
+}
+
+/** The branch a worktree's root is attached to. */
+async function attachedBranch(worktreePath: string): Promise<string> {
+  return (await $`git -C ${worktreePath} symbolic-ref --short HEAD`.text()).trim()
+}
+
+/** Did any console.log line print this custody branch? (loud-print proof) */
+function loggedBranch(branch: string): boolean {
+  return consoleLogSpy.mock.calls.some((call: unknown[]) =>
+    call
+      .map((a: unknown) => String(a))
+      .join(" ")
+      .includes(`refs/heads/${branch}`),
+  )
+}
+
+/** The refusal a step that deletes the tree's own branch gives over unsaved work (#42593). */
+const DELETES_BRANCH_REFUSAL = "this step would delete that branch; no refs written"
 
 beforeEach(() => {
   sandbox = mkdtempSync(join(tmpdir(), "wt-preserve-"))
@@ -153,7 +180,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       expect(await $`git -C ${join(sandbox, "origin.git")} show ${`refs/heads/${slot}^2:README.md`}`.text()).toBe(
         "staged\n",
       )
-      expect(await preserveRefs(mainRepo, slot)).toEqual([])
+      expect(await archiveRefs(mainRepo)).toEqual([])
       expect(readFileSync(join(worktreePath, "README.md"), "utf8")).toBe("working\n")
     } finally {
       process.chdir(originalCwd)
@@ -330,8 +357,8 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       ).toBe(0)
       const parentRemote = join(sandbox, "origin.git")
       expect(await $`git -C ${parentRemote} ls-tree refs/heads/${slot} vendor/sub`.text()).toContain(saved)
-      expect(await preserveRefs(mainRepo, slot)).toEqual([])
-      expect(await preserveRefs(join(mainRepo, "vendor/sub"), slot)).toEqual([])
+      expect(await archiveRefs(mainRepo)).toEqual([])
+      expect(await archiveRefs(join(mainRepo, "vendor/sub"))).toEqual([])
       expect(readFileSync(join(child, "file.txt"), "utf8")).toBe("child working\n")
     } finally {
       process.chdir(originalCwd)
@@ -378,7 +405,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       const remote = join(sandbox, "origin.git")
       expect(await $`git -C ${remote} show refs/heads/${slot}:README.md`.text()).toBe("working survives CAS refusal\n")
       expect(readFileSync(join(worktreePath, "README.md"), "utf8")).toBe("working survives CAS refusal\n")
-      expect(await preserveRefs(mainRepo, slot)).toEqual([])
+      expect(await archiveRefs(mainRepo)).toEqual([])
     } finally {
       process.chdir(originalCwd)
     }
@@ -560,7 +587,7 @@ process.exit(result.exitCode)
       ).rejects.toThrow(/default target.*changed/u)
       expect(called).toBe(true)
       expect(await $`git -C ${mainRepo} show-ref`.text()).not.toBe(refsBefore)
-      expect(await preserveRefs(mainRepo, slot)).toEqual([])
+      expect(await archiveRefs(mainRepo)).toEqual([])
     } finally {
       process.chdir(originalCwd)
     }
@@ -576,7 +603,11 @@ process.exit(result.exitCode)
   test("the preserve CLI verb emits a JSON receipt and exits non-zero when there is nothing to preserve (29073)", async () => {
     const mainRepo = await buildMain()
     const destination = join(sandbox, "candidate")
-    await $`git -C ${mainRepo} worktree add --detach ${destination} HEAD`.quiet()
+    // #42593: preserve keeps work on the tree's own issue branch, so the tree is attached to one.
+    const branch = "task/candidate"
+    await $`git -C ${mainRepo} worktree add -q -b ${branch} ${destination} HEAD`.quiet()
+    const headBefore = (await $`git -C ${destination} rev-parse HEAD`.text()).trim()
+    const originBefore = await allRefs(join(sandbox, "origin.git"))
     const cli = fileURLToPath(new URL("../tools/worktree.ts", import.meta.url))
 
     const clean = spawnSync("bun", [cli, "preserve", destination, "--json"], {
@@ -593,10 +624,11 @@ process.exit(result.exitCode)
       submodules: [],
     })
     expect(clean.stderr).toContain("nothing preserved")
+    expect(await branchTip(mainRepo, branch)).toBe(headBefore)
 
     // A path staged at A, then edited to B in the working tree: the receipt must carry the
     // staged-index commit additively (cto plan pin 3) and BOTH versions stay recoverable —
-    // B at <ref>:dirt.txt, A at <ref>^2:dirt.txt.
+    // B at <branch>:dirt.txt, A at <branch>^2:dirt.txt.
     writeFileSync(join(destination, "dirt.txt"), "preserved across the CLI boundary\n")
     await $`git -C ${destination} add dirt.txt`.quiet()
     writeFileSync(join(destination, "dirt.txt"), "the working-tree version\n")
@@ -611,18 +643,20 @@ process.exit(result.exitCode)
       schema: "bearly-worktree-preserve/1",
       preserved: true,
       reason: "dirty",
+      ref: `refs/heads/${branch}`,
       submodules: [],
     })
-    expect(receipt.ref).toMatch(/^refs\/archive\/\d{4}-\d{2}-\d{2}\/worktree\//u)
     expect(receipt.index, "the receipt carries the staged-index commit additively (cto plan pin 3)").toMatch(
       /^[0-9a-f]{40}$/u,
     )
-    expect((await $`git -C ${mainRepo} show ${`${receipt.ref}:dirt.txt`}`.text()).trim()).toBe(
-      "the working-tree version",
-    )
-    expect((await $`git -C ${mainRepo} show ${`${receipt.ref}^2:dirt.txt`}`.text()).trim()).toBe(
+    expect(await branchTip(mainRepo, branch)).toBe(receipt.sha)
+    expect((await $`git -C ${mainRepo} rev-parse ${`${branch}^`}`.text()).trim()).toBe(headBefore)
+    expect((await $`git -C ${mainRepo} show ${`${branch}:dirt.txt`}`.text()).trim()).toBe("the working-tree version")
+    expect((await $`git -C ${mainRepo} show ${`${branch}^2:dirt.txt`}`.text()).trim()).toBe(
       "preserved across the CLI boundary",
     )
+    await expectNoArchive(mainRepo, join(sandbox, "origin.git"))
+    expect(await allRefs(join(sandbox, "origin.git"))).toBe(originBefore)
   })
 
   /** @failure 30715: a slot whose only change is a STAGED gitlink read as clean (the staged check ran only under a
@@ -631,7 +665,8 @@ process.exit(result.exitCode)
   test("the preserve CLI preserves a slot whose only change is a staged gitlink (30715)", async () => {
     const mainRepo = await buildSubmoduleMain()
     const destination = join(sandbox, "candidate")
-    await $`git -C ${mainRepo} worktree add --detach ${destination} HEAD`.quiet()
+    const branch = "task/candidate"
+    await $`git -C ${mainRepo} worktree add -q -b ${branch} ${destination} HEAD`.quiet()
     await $`git -C ${destination} -c protocol.file.allow=always submodule update --init vendor/sub`.quiet()
     const component = join(sandbox, "sub")
     writeFileSync(join(component, "file.txt"), "next fixture pin\n")
@@ -651,9 +686,16 @@ process.exit(result.exitCode)
       timeout: 20_000,
     })
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0)
-    const receipt = JSON.parse(run.stdout.trim()) as { preserved: boolean; ref: string }
-    expect(receipt).toMatchObject({ schema: "bearly-worktree-preserve/1", preserved: true, reason: "dirty" })
-    expect(await $`git -C ${mainRepo} ls-tree ${receipt.ref} -- vendor/sub`.text()).toContain(pin)
+    const receipt = JSON.parse(run.stdout.trim()) as { preserved: boolean; ref: string; sha: string }
+    expect(receipt).toMatchObject({
+      schema: "bearly-worktree-preserve/1",
+      preserved: true,
+      reason: "dirty",
+      ref: `refs/heads/${branch}`,
+    })
+    expect(await branchTip(mainRepo, branch)).toBe(receipt.sha)
+    expect(await $`git -C ${mainRepo} ls-tree ${branch} -- vendor/sub`.text()).toContain(pin)
+    await expectNoArchive(mainRepo, join(mainRepo, "vendor/sub"))
   })
 
   /** @failure reset forwards exclusions to removal but reopens the private reference or initializes its replacement (27058 AC3/AC5)
@@ -718,7 +760,10 @@ process.exit(result.exitCode)
   test("preserves staged private gitlink metadata while skipping the empty checkout", async () => {
     const mainRepo = await buildSubmoduleMain()
     const destination = join(sandbox, "candidate")
-    await $`git -C ${mainRepo} worktree add --detach ${destination} HEAD`.quiet()
+    // #42593: preserve keeps work on the tree's own issue branch, so the tree is attached to one.
+    const branch = "task/candidate"
+    await $`git -C ${mainRepo} worktree add -q -b ${branch} ${destination} HEAD`.quiet()
+    const headBefore = (await $`git -C ${destination} rev-parse HEAD`.text()).trim()
     const component = join(sandbox, "sub")
     writeFileSync(join(component, "file.txt"), "next fixture pin\n")
     await commitAll(component, "next fixture pin")
@@ -746,8 +791,12 @@ process.exit(result.exitCode)
     )
     expect(JSON.stringify(result)).toContain("vendor/sub")
     expect(consoleLogSpy.mock.calls.flat().join("\n")).toContain("skipped by declaration")
-    expect((await $`git -C ${mainRepo} show ${`${result.sha}:README.md`}`.text()).trim()).toBe("preserved root dirt")
-    expect(await $`git -C ${mainRepo} ls-tree ${result.sha!} -- vendor/sub`.text()).toContain(pin)
+    expect(result.ref).toBe(`refs/heads/${branch}`)
+    expect(await branchTip(mainRepo, branch)).toBe(result.sha)
+    expect((await $`git -C ${mainRepo} rev-parse ${`${branch}^`}`.text()).trim()).toBe(headBefore)
+    expect((await $`git -C ${mainRepo} show ${`${branch}:README.md`}`.text()).trim()).toBe("preserved root dirt")
+    expect(await $`git -C ${mainRepo} ls-tree ${branch} -- vendor/sub`.text()).toContain(pin)
+    await expectNoArchive(mainRepo, privateStore)
     expect(readFileSync(join(mainRepo, ".git/worktrees/candidate/index"))).toEqual(index)
     expect(readFileSync(join(privateStore, "HEAD"))).toEqual(head)
     expect(readFileSync(join(privateStore, "config"))).toEqual(config)
@@ -844,8 +893,11 @@ process.exit(result.exitCode)
   )
 
   /** @failure a later transfer failure hides its cause or the recovery refs already saved, or removes the source
-   * @level l2 @consumer #27037 partial preservation failure @testonly none */
-  test.each(["before", "after", "source", "publication", "readback"] as const)(
+   * @level l2 @consumer #27037 partial preservation failure @testonly none
+   * #42593: the custody write is a local update-ref of the tree's issue branch in each primary store, leaf first.
+   * "before" fails the parent's write before it lands; "after" fails it after it lands. The archive-only phases
+   * (a write into the source store, a publication push, its remote readback) no longer exist. */
+  test.each(["before", "after"] as const)(
     "a recovery write failing %s names the failure and retained recovery",
     async (phase) => {
       const mainRepo = await buildSubmoduleMain(true)
@@ -854,24 +906,16 @@ process.exit(result.exitCode)
       const worktreePath = join(sandbox, "main-wt5")
       const primaryParent = join(mainRepo, "vendor/sub")
       const primaryLeaf = join(primaryParent, "apps/maddoc")
+      const branch = "wt5"
+      const branchRef = `refs/heads/${branch}`
       try {
         process.chdir(mainRepo)
         await createWorktree("wt5", undefined, { base: "HEAD", install: false, direnv: false, hooks: false })
+        expect(await attachedBranch(worktreePath)).toBe(branch)
+        const rootTip = await branchTip(mainRepo, branch)
         const sourceLeaf = join(worktreePath, "vendor/sub/apps/maddoc")
         writeFileSync(join(sourceLeaf, "file.txt"), "leaf saved before parent failure\n")
-        if (phase === "publication") {
-          const destination = (await $`git -C ${primaryParent} remote get-url origin`.text()).trim()
-          const common = (
-            await $`git -C ${destination} rev-parse --path-format=absolute --git-common-dir`.text()
-          ).trim()
-          const hook = join(common, "hooks/pre-receive")
-          mkdirSync(dirname(hook), { recursive: true })
-          writeFileSync(
-            hook,
-            '#!/usr/bin/env bun\nprocess.stderr.write("fixture rejects archive publication\\n"); process.exit(1)\n',
-          )
-          chmodSync(hook, 0o755)
-        } else if (phase === "before") {
+        if (phase === "before") {
           const parentCommon = (
             await $`git -C ${primaryParent} rev-parse --path-format=absolute --git-common-dir`.text()
           ).trim()
@@ -879,7 +923,7 @@ process.exit(result.exitCode)
           mkdirSync(dirname(hook), { recursive: true })
           writeFileSync(
             hook,
-            '#!/usr/bin/env bun\nif (process.argv[2] === "prepared" && (await Bun.stdin.text()).includes("refs/archive/")) process.exit(1)\n',
+            `#!/usr/bin/env bun\nif (process.argv[2] === "prepared" && (await Bun.stdin.text()).includes(${JSON.stringify(branchRef)})) process.exit(1)\n`,
           )
           chmodSync(hook, 0o755)
         } else {
@@ -892,14 +936,8 @@ process.exit(result.exitCode)
             wrapper,
             `#!/usr/bin/env bun
 const args = process.argv.slice(2)
-const marker = ${JSON.stringify(join(sandbox, "parent-archive-published"))}
-if (${JSON.stringify(phase)} === "readback" && args[1] === ${JSON.stringify(primaryParent)} && args.includes("fetch") && args.includes("--dry-run") && args.some(a => a.startsWith("+refs/archive/")) && await Bun.file(marker).exists()) {
-  process.stderr.write("fixture cannot read archive after publication\\n"); process.exit(74)
-}
 const result = Bun.spawnSync([${JSON.stringify(git)}, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" })
-if (${JSON.stringify(phase)} === "readback") {
-  if (result.exitCode === 0 && args[1] === ${JSON.stringify(primaryParent)} && args.includes("push") && args.some(a => a.includes(":refs/archive/"))) await Bun.write(marker, "published")
-} else if (result.exitCode === 0 && args[1] === ${JSON.stringify(phase === "source" ? sourceLeaf : primaryParent)} && args.includes("update-ref") && args.some(a => a.startsWith("refs/archive/"))) {
+if (result.exitCode === 0 && args[1] === ${JSON.stringify(primaryParent)} && args.includes("update-ref") && args.includes(${JSON.stringify(branchRef)})) {
   process.stderr.write("fixture failure after ref write\\n"); process.exit(1)
 }
 process.exit(result.exitCode)
@@ -916,29 +954,36 @@ process.exit(result.exitCode)
           failure = cause
         }
         expect(failure).toBeInstanceOf(Error)
-        const operation =
-          phase === "publication" || phase === "readback" ? "archive publication/readback" : "update-ref"
-        const recoveryStore = phase === "source" ? sourceLeaf : primaryLeaf
-        expect((failure as Error).message).toContain(operation)
-        expect((failure as Error).message).toContain(phase === "source" ? sourceLeaf : primaryParent)
-        const refs = await preserveRefs(recoveryStore, "wt5")
-        expect(refs).toHaveLength(1)
-        expect(await $`git -C ${recoveryStore} show ${refs[0]! + ":file.txt"}`.text()).toBe(
+        const message = (failure as Error).message
+        expect(message).toContain("update-ref")
+        expect(message).toContain(primaryParent)
+        // The leaf's write landed first and is named, on the issue branch in the leaf's primary store.
+        const leafTip = await branchTip(primaryLeaf, branch)
+        expect(leafTip).not.toBeNull()
+        expect(await $`git -C ${primaryLeaf} show ${`${branchRef}:file.txt`}`.text()).toBe(
           "leaf saved before parent failure\n",
         )
-        expect((failure as Error).message).toContain(recoveryStore + ":" + refs[0]!)
-        if (phase === "after" || phase === "publication" || phase === "readback") {
-          const parentRefs = await preserveRefs(primaryParent, "wt5")
-          expect(parentRefs).toHaveLength(1)
-          expect((failure as Error).message).toContain(primaryParent + ":" + parentRefs[0]!)
+        expect(message).toContain(`${primaryLeaf}:${branchRef}@${leafTip}`)
+        const parentTip = await branchTip(primaryParent, branch)
+        if (phase === "after") {
+          // Git reported failure after its atomic write: the landed ref is named, never hidden.
+          expect(parentTip).not.toBeNull()
+          expect((await $`git -C ${primaryParent} rev-parse ${`${branchRef}:apps/maddoc`}`.text()).trim()).toBe(leafTip)
+          expect(message).toContain(`${primaryParent}:${branchRef}@${parentTip}`)
+        } else {
+          expect(parentTip).toBeNull()
+          expect(message).not.toContain(`${primaryParent}:${branchRef}`)
         }
+        // The root's branch was never reached: it still points where the tree left it.
+        expect(await branchTip(mainRepo, branch)).toBe(rootTip)
+        await expectNoArchive(mainRepo, primaryParent, primaryLeaf)
         expect(readFileSync(join(sourceLeaf, "file.txt"), "utf8")).toBe("leaf saved before parent failure\n")
         expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
         const rootCommon = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
         const log = readFileSync(join(rootCommon, "worktree-preserve.log"), "utf8")
         expect(log).toContain("status=failed")
-        expect(log).toContain(recoveryStore + ":" + refs[0]!)
-        expect(log).toContain(operation)
+        expect(log).toContain(`${primaryLeaf}:${branchRef}@${leafTip}`)
+        expect(log).toContain("update-ref")
       } finally {
         process.env.PATH = originalPath
         process.chdir(originalCwd)
@@ -947,8 +992,107 @@ process.exit(result.exitCode)
     60_000,
   )
 
+  /** Nested-submodule fixture for the child-custody rows below: private work in vendor/sub or its nested leaf. */
+  async function childWorkFixture(operation: string, shape: "clean-child-ahead" | "nested-dirty" | "nested-ahead") {
+    const mainRepo = await buildSubmoduleMain(true)
+    const slot = "wt5"
+    const worktreePath = join(sandbox, "main-wt5")
+    const relativeTarget = shape === "clean-child-ahead" ? "vendor/sub" : "vendor/sub/apps/maddoc"
+    const source = join(worktreePath, relativeTarget)
+    const primary = join(mainRepo, relativeTarget)
+    const childPrimary = join(mainRepo, "vendor/sub")
+    const bytes = `${operation} ${shape} private work\n`
+    // The caller restores its cwd; createWorktree resolves the repository from it.
+    process.chdir(mainRepo)
+    await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+    expect(await attachedBranch(worktreePath)).toBe(slot)
+    writeFileSync(join(source, "file.txt"), bytes)
+    let privateTip: string | undefined
+    if (shape !== "nested-dirty") {
+      await $`git -C ${source} config user.email t@t`.quiet()
+      await $`git -C ${source} config user.name t`.quiet()
+      await commitAll(source, "private-child-work")
+      privateTip = (await $`git -C ${source} rev-parse HEAD`.text()).trim()
+      expect((await $`git -C ${source} status --porcelain`.text()).trim()).toBe("")
+    }
+    const origins = [join(sandbox, "origin.git"), join(sandbox, "sub"), join(sandbox, "leaf")]
+    const originRefs = await Promise.all(origins.map(allRefs))
+    const stores = [mainRepo, childPrimary, join(childPrimary, "apps/maddoc")]
+    return {
+      mainRepo,
+      slot,
+      worktreePath,
+      relativeTarget,
+      source,
+      primary,
+      childPrimary,
+      bytes,
+      privateTip,
+      rootTip: await branchTip(mainRepo, slot),
+      registration: await $`git -C ${mainRepo} worktree list --porcelain`.text(),
+      /** Nothing pushed to any origin, and no refs/archive in any store or origin (#42593). */
+      async expectNothingPublished() {
+        expect(await Promise.all(origins.map(allRefs))).toEqual(originRefs)
+        await expectNoArchive(...stores, ...origins)
+      },
+    }
+  }
+
   /** @failure remove/reset loses clean child commits or nested dirty/ahead work from the durable child store
-   * @level l2 @consumer #27037 worktree cleanup recovery @testonly none */
+   * @level l2 @consumer #27037 worktree cleanup recovery @testonly none
+   * #42593: a removal that keeps the branch saves the work on the tree's issue branch, by the same name, in each
+   * primary store: the child's work in the child's store, its parent's gitlink threaded to it, local only. */
+  test.each(["clean-child-ahead", "nested-dirty", "nested-ahead"] as const)(
+    "remove-keep-branch keeps %s on the issue branch in the primary submodule store",
+    async (shape) => {
+      const originalCwd = process.cwd()
+      try {
+        const fx = await childWorkFixture("remove-keep-branch", shape)
+        const { mainRepo, slot, primary, childPrimary, bytes, privateTip, relativeTarget } = fx
+
+        await removeWorktree(slot, { force: true, deleteBranch: false })
+        expect(existsSync(fx.worktreePath)).toBe(false)
+
+        // A recreated path or root gitlink alone does not retain child objects: the child's own branch does.
+        const leafTip = await branchTip(primary, slot)
+        expect(leafTip).not.toBeNull()
+        expect(await $`git -C ${primary} show ${`refs/heads/${slot}:file.txt`}`.text()).toBe(bytes)
+        if (privateTip !== undefined) {
+          expect((await $`git -C ${primary} cat-file -t ${privateTip}`.text()).trim()).toBe("commit")
+          await $`git -C ${primary} merge-base --is-ancestor ${privateTip} ${`refs/heads/${slot}`}`.quiet()
+        }
+        const childTip = await branchTip(childPrimary, slot)
+        expect(childTip).not.toBeNull()
+        const rootTip = await branchTip(mainRepo, slot)
+        expect(rootTip).not.toBe(fx.rootTip)
+        // The root's snapshot extends the tree's branch and threads its gitlink to the child's custody commit.
+        await $`git -C ${mainRepo} merge-base --is-ancestor ${fx.rootTip!} ${rootTip!}`.quiet()
+        expect((await $`git -C ${mainRepo} rev-parse ${`refs/heads/${slot}:vendor/sub`}`.text()).trim()).toBe(childTip)
+        expect((await $`git -C ${mainRepo} log -1 --format=%s ${`refs/heads/${slot}`}`.text()).trim()).toMatch(
+          new RegExp(`^snapshot of unsaved work: ${slot} from `, "u"),
+        )
+        if (shape !== "clean-child-ahead") {
+          expect((await $`git -C ${childPrimary} rev-parse ${`refs/heads/${slot}:apps/maddoc`}`.text()).trim()).toBe(
+            leafTip,
+          )
+        }
+        expect(loggedBranch(slot)).toBe(true)
+        const common = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
+        const log = readFileSync(join(common, "worktree-preserve.log"), "utf8")
+        expect(log).toContain(`ref=refs/heads/${slot}`)
+        expect(log).toContain(relativeTarget + "@")
+        await fx.expectNothingPublished()
+      } finally {
+        process.chdir(originalCwd)
+      }
+    },
+    60_000,
+  )
+
+  /** @failure remove/reset loses clean child commits or nested dirty/ahead work from the durable child store
+   * @level l2 @consumer #27037 worktree cleanup recovery @testonly none
+   * #42593: a step that deletes the tree's issue branch (remove --delete-branch, reset --force) cannot keep the work
+   * there, so it refuses before any ref write and leaves the tree, and its child work, in place. */
   test.each([
     ["remove", "clean-child-ahead"],
     ["reset", "clean-child-ahead"],
@@ -956,74 +1100,31 @@ process.exit(result.exitCode)
     ["reset", "nested-dirty"],
     ["remove", "nested-ahead"],
     ["reset", "nested-ahead"],
-    ["remove-keep-branch", "clean-child-ahead"],
   ] as const)(
-    "%s preserves %s in the primary submodule store",
+    "%s with branch deletion refuses %s and keeps the tree and its child work in place",
     async (operation, shape) => {
-      const mainRepo = await buildSubmoduleMain(true)
       const originalCwd = process.cwd()
-      const slot = "wt5"
-      const worktreePath = join(sandbox, "main-wt5")
-      const relativeTarget = shape === "clean-child-ahead" ? "vendor/sub" : "vendor/sub/apps/maddoc"
-      const source = join(worktreePath, relativeTarget)
-      const primary = join(mainRepo, relativeTarget)
-      const bytes = `${operation} ${shape} private work\n`
-      let privateTip: string | undefined
       try {
-        process.chdir(mainRepo)
-        await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
-        writeFileSync(join(source, "file.txt"), bytes)
-        if (shape !== "nested-dirty") {
-          await $`git -C ${source} config user.email t@t`.quiet()
-          await $`git -C ${source} config user.name t`.quiet()
-          await commitAll(source, "private-child-work")
-          privateTip = (await $`git -C ${source} rev-parse HEAD`.text()).trim()
-          expect((await $`git -C ${source} status --porcelain`.text()).trim()).toBe("")
-        }
+        const fx = await childWorkFixture(operation, shape)
+        const { mainRepo, slot, source, primary, childPrimary, bytes, privateTip } = fx
 
-        if (operation.startsWith("remove")) {
-          await removeWorktree(slot, { force: true, deleteBranch: operation === "remove" })
-        } else await resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
+        const attempt =
+          operation === "remove"
+            ? removeWorktree(slot, { force: true, deleteBranch: true })
+            : resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
+        await expect(attempt).rejects.toThrow(DELETES_BRANCH_REFUSAL)
 
-        // A recreated path or root gitlink alone does not retain child objects.
-        const refs = await preserveRefs(primary, slot)
-        expect(refs).toHaveLength(1)
-        const ref = refs[0]!
-        expect(await $`git -C ${primary} show ${ref + ":file.txt"}`.text()).toBe(bytes)
-        const destination = (await $`git -C ${primary} remote get-url origin`.text()).trim()
-        expect((await $`git -C ${destination} rev-parse ${ref}`.text()).trim()).toBe(
-          (await $`git -C ${primary} rev-parse ${ref}`.text()).trim(),
-        )
-        expect(await $`git -C ${destination} show ${ref + ":file.txt"}`.text()).toBe(bytes)
+        expect(existsSync(fx.worktreePath)).toBe(true)
+        expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(fx.registration)
+        expect(readFileSync(join(source, "file.txt"), "utf8")).toBe(bytes)
         if (privateTip !== undefined) {
-          expect((await $`git -C ${primary} cat-file -t ${privateTip}`.text()).trim()).toBe("commit")
-          await $`git -C ${primary} merge-base --is-ancestor ${privateTip} ${ref}`.quiet()
+          expect((await $`git -C ${source} rev-parse HEAD`.text()).trim()).toBe(privateTip)
         }
-        const rootRefs = await preserveRefs(mainRepo, slot)
-        expect(rootRefs).toHaveLength(1)
-        expect((await $`git -C ${join(sandbox, "origin.git")} rev-parse ${rootRefs[0]!}`.text()).trim()).toBe(
-          (await $`git -C ${mainRepo} rev-parse ${rootRefs[0]!}`.text()).trim(),
-        )
-        const childPrimary = join(mainRepo, "vendor/sub")
-        const childRefs = await preserveRefs(childPrimary, slot)
-        expect(childRefs).toHaveLength(1)
-        const childTip = (await $`git -C ${childPrimary} rev-parse ${childRefs[0]!}`.text()).trim()
-        expect((await $`git -C ${mainRepo} rev-parse ${rootRefs[0]! + ":vendor/sub"}`.text()).trim()).toBe(childTip)
-        if (shape !== "clean-child-ahead") {
-          const leafTip = (await $`git -C ${primary} rev-parse ${ref}`.text()).trim()
-          expect((await $`git -C ${childPrimary} rev-parse ${childRefs[0]! + ":apps/maddoc"}`.text()).trim()).toBe(
-            leafTip,
-          )
-        }
-        expect(
-          consoleLogSpy.mock.calls.some((args: unknown[]) =>
-            args.some((arg: unknown) => String(arg).includes(ref.replace("refs/heads/", ""))),
-          ),
-        ).toBe(true)
-        const common = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
-        const log = readFileSync(join(common, "worktree-preserve.log"), "utf8")
-        expect(log).toContain(ref.replace("refs/heads/", ""))
-        expect(log).toContain(relativeTarget + "@")
+        expect(await attachedBranch(fx.worktreePath)).toBe(slot)
+        expect(await branchTip(mainRepo, slot)).toBe(fx.rootTip)
+        expect(await branchTip(childPrimary, slot)).toBeNull()
+        expect(await branchTip(primary, slot)).toBeNull()
+        await fx.expectNothingPublished()
       } finally {
         process.chdir(originalCwd)
       }
@@ -1099,11 +1200,11 @@ process.exit(result.exitCode)
           await commitAll(publisher, "stop generating workspace output")
           await $`git -C ${publisher} push -q origin main`.quiet()
           writeFileSync(oldOutput, "keep until regeneration is proven\n")
-          const refsBefore = await preserveRefs(mainRepo, "wt5")
+          const refsBefore = await archiveRefs(mainRepo)
           await resetWorktree("wt5", { destination, force: true, install: true, direnv: false, hooks: false })
           expect(existsSync(oldOutput)).toBe(false)
           expect(consoleLogSpy.mock.calls.flat().join("\n")).toContain("disposable: node_modules")
-          expect(await preserveRefs(mainRepo, "wt5")).toEqual(refsBefore)
+          expect(await archiveRefs(mainRepo)).toEqual(refsBefore)
         }
       } finally {
         process.chdir(origCwd)
@@ -1191,19 +1292,19 @@ process.exit(result.exitCode)
             : await $`cd ${repository} && git for-each-ref --format=${"%(refname) %(objectname)"}`.text()
         if (disposableOutput) {
           const authoredPackage = readFileSync(join(repository, "packages/local/package.json"), "utf8")
-          await resetWorktree("wt5", { destination, force: true, install: true, direnv: false, hooks: false })
-          expect(existsSync(join(repository, payload))).toBe(false)
-          expect(consoleLogSpy.mock.calls.flat().join("\n")).toContain("disposable: vendor/sub/packages/local/dist")
-          const rootPreserved = await preserveRefs(mainRepo, "wt5")
-          const childPreserved = await preserveRefs(join(mainRepo, "vendor/sub"), "wt5")
-          expect(rootPreserved).toHaveLength(1)
-          expect(childPreserved).toHaveLength(1)
-          expect(await $`git -C ${mainRepo} show ${rootPreserved[0]! + ":README.md"}`.text()).toBe(
-            "tracked dirt before admission\n",
+          // #42593: reset --force recreates (deletes) the tree's own branch, the only place its unsaved work may be
+          // kept, so it refuses before disposing of any output or writing any ref.
+          await expect(
+            resetWorktree("wt5", { destination, force: true, install: true, direnv: false, hooks: false }),
+          ).rejects.toThrow(DELETES_BRANCH_REFUSAL)
+          expect(readFileSync(join(repository, payload), "utf8")).toBe("precious ignored bytes\n")
+          expect(readFileSync(join(repository, "packages/local/package.json"), "utf8")).toBe(authoredPackage)
+          expect(readFileSync(join(destination, "README.md"), "utf8")).toBe("tracked dirt before admission\n")
+          expect(await $`cd ${mainRepo} && git for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(refs)
+          expect(await $`cd ${repository} && git for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(
+            subRefs,
           )
-          expect(
-            await $`git -C ${join(mainRepo, "vendor/sub")} show ${childPreserved[0]! + ":packages/local/package.json"}`.text(),
-          ).toBe(authoredPackage)
+          await expectNoArchive(mainRepo, join(mainRepo, "vendor/sub"), join(sandbox, "origin.git"))
           return
         }
         const attempt =
@@ -1292,14 +1393,8 @@ process.exit(result.exitCode)
         const candidate = spawnSync("lsof", ["-p", String(resident.pid), "-a", "-d", "cwd"], { encoding: "utf8" })
         expect(candidate.status, candidate.stderr).toBe(0)
         expect(candidate.stdout).toContain(`${destination}/`)
-        const admitted = runRemove(
-          "--force",
-          destination,
-          "--admit",
-          "--delete-branch",
-          "--preserve-label",
-          "wt5-generated-output",
-        )
+        // No --delete-branch: with tracked dirt it refuses at admission (#42593), asserted below via removeWorktree.
+        const admitted = runRemove("--force", destination, "--admit", "--preserve-label", "wt5-generated-output")
         expect(admitted.status, admitted.stderr).toBe(0)
         expect(() => process.kill(resident.pid, 0)).not.toThrow()
       } finally {
@@ -1336,13 +1431,22 @@ process.exit(result.exitCode)
       expect(readFileSync(join(unregistered, "README.md"), "utf8")).toBe("foreign path stays intact\n")
       expect(await $`git -C ${mainRepo} show-ref`.text()).toBe(refs)
       expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
-      await removeWorktree(destination, { force: true, deleteBranch: true, preserveLabel: "wt5-generated-output" })
+      // #42593: deleting the branch would delete the only place the dirt may be kept, so that removal refuses first.
+      const branch = await attachedBranch(destination)
+      const branchBefore = await branchTip(mainRepo, branch)
+      await expect(
+        removeWorktree(destination, { force: true, deleteBranch: true, preserveLabel: "wt5-generated-output" }),
+      ).rejects.toThrow(DELETES_BRANCH_REFUSAL)
+      expect(readFileSync(join(destination, "README.md"), "utf8")).toBe("tracked dirt to preserve\n")
+      expect(await $`git -C ${mainRepo} show-ref`.text()).toBe(refs)
+      // Ordinary removal keeps the branch, saves the dirt on it, and only then removes the tree.
+      await removeWorktree(destination, { force: true, preserveLabel: "wt5-generated-output" })
       expect(existsSync(destination)).toBe(false)
-      const saved = (
-        await $`git -C ${mainRepo} for-each-ref --format=${"%(refname)"} ${"refs/archive/*/worktree/wt5-generated-output-*"}`.text()
-      ).trim()
-      expect(saved).toMatch(/^refs\/archive\//u)
-      expect(await $`git -C ${mainRepo} show ${saved + ":README.md"}`.text()).toBe("tracked dirt to preserve\n")
+      const saved = await branchTip(mainRepo, branch)
+      expect(saved).not.toBe(branchBefore)
+      expect((await $`git -C ${mainRepo} rev-parse ${`${branch}^`}`.text()).trim()).toBe(branchBefore)
+      expect(await $`git -C ${mainRepo} show ${`${branch}:README.md`}`.text()).toBe("tracked dirt to preserve\n")
+      await expectNoArchive(mainRepo, join(sandbox, "origin.git"))
     } finally {
       process.chdir(origCwd)
     }
@@ -1401,13 +1505,18 @@ process.exit(result.exitCode)
       // The primary store leaves shared main; the child is clean and on the pin its parent records.
       rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
       mkdirSync(join(mainRepo, "vendor/sub"))
-      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true })
+      // includeAhead: false — a standalone preserve deletes no branch itself; with the default (true) #42593 refuses
+      // any root custody as "this step would delete that branch" (see the 29073 CLI row).
+      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
       expect(result.preserved).toBe(true)
       expect(result.reason).toBe("dirty")
       expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub", head: childHead })])
       expect(result.skipped?.[0]?.reason).toContain("no primary store")
       expect(result.submodules).toEqual([])
-      expect(await $`git -C ${mainRepo} show ${result.ref ?? ""}:README.md`.text()).toBe("root dirt to preserve\n")
+      expect(result.ref).toBe("refs/heads/wt5")
+      expect(await branchTip(mainRepo, "wt5")).toBe(result.sha)
+      expect(await $`git -C ${mainRepo} show ${"wt5:README.md"}`.text()).toBe("root dirt to preserve\n")
+      await expectNoArchive(mainRepo)
       expect(await $`git -C ${child} show-ref`.text()).toBe(childRefs)
     } finally {
       process.chdir(originalCwd)
@@ -1464,10 +1573,13 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
-  test("reset --force PRESERVES uncommitted work to wip/<slot>-preserve-* (does not discard)", async () => {
+  // #42593: reset --force recreates (deletes) the tree's own branch, the only place its unsaved work may be kept, so
+  // it refuses over that work instead of saving a refs/archive copy. The work stays exactly where it was.
+  test("reset --force REFUSES over uncommitted work and keeps the slot, its dirt and its branch (does not discard)", async () => {
     const mainRepo = await buildMain()
     const slot = "wt5"
     const worktreePath = join(sandbox, "main-wt5")
+    const origin = join(sandbox, "origin.git")
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
@@ -1476,26 +1588,21 @@ process.exit(result.exitCode)
       // Uncommitted work in the slot (tracked-modified + untracked-new).
       writeFileSync(join(worktreePath, "README.md"), "main\ndirty-edit\n")
       writeFileSync(join(worktreePath, "scratch.txt"), "precious-uncommitted\n")
+      const tipBefore = await branchTip(mainRepo, slot)
+      const originBefore = await allRefs(origin)
 
-      // Reset --force must NOT throw / exit — it preserves and continues.
-      await resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
+      await expect(resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })).rejects.toThrow(
+        DELETES_BRANCH_REFUSAL,
+      )
 
-      // Slot is recreated clean at origin/main.
+      // Nothing was discarded and nothing was written: the slot, its dirt and its branch are as they were.
       expect(existsSync(worktreePath)).toBe(true)
-      const dirtyAfter = (await $`cd ${worktreePath} && git status --short`.text()).trim()
-      expect(dirtyAfter).toBe("")
-
-      // Exactly one preserve ref, and it carries the EXACT dirty content.
-      const refs = await preserveRefs(mainRepo, slot)
-      expect(refs.length).toBe(1)
-      const ref = refs[0]!
-      const readme = await $`cd ${mainRepo} && git show ${ref}:README.md`.text()
-      expect(readme).toBe("main\ndirty-edit\n")
-      const scratch = await $`cd ${mainRepo} && git show ${ref}:scratch.txt`.text()
-      expect(scratch).toBe("precious-uncommitted\n")
-
-      // Loud: the ref was printed to the operator.
-      expect(loggedRef()).toBeDefined()
+      expect(readFileSync(join(worktreePath, "README.md"), "utf8")).toBe("main\ndirty-edit\n")
+      expect(readFileSync(join(worktreePath, "scratch.txt"), "utf8")).toBe("precious-uncommitted\n")
+      expect(await attachedBranch(worktreePath)).toBe(slot)
+      expect(await branchTip(mainRepo, slot)).toBe(tipBefore)
+      await expectNoArchive(mainRepo, origin)
+      expect(await allRefs(origin)).toBe(originBefore)
     } finally {
       process.chdir(origCwd)
     }
@@ -1509,10 +1616,12 @@ process.exit(result.exitCode)
     const mainRepo = await buildMain()
     const slot = "wt6"
     const worktreePath = join(sandbox, "main-wt6")
+    const remote = join(sandbox, "origin.git")
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
       await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      expect(await attachedBranch(worktreePath)).toBe(slot)
 
       // Stage version A, then edit the working tree to version B: the index and the working tree diverge.
       writeFileSync(join(worktreePath, "README.md"), "main\nstaged-A\n")
@@ -1524,49 +1633,47 @@ process.exit(result.exitCode)
       writeFileSync(join(worktreePath, "untracked.txt"), "untracked-C\n")
       const legacyTip = (await $`git -C ${mainRepo} rev-parse HEAD`.text()).trim()
       await $`git -C ${mainRepo} update-ref refs/heads/wip/legacy-save ${legacyTip}`.quiet()
+      const tipBefore = await branchTip(mainRepo, slot)
+      const remoteBefore = await allRefs(remote)
 
       // Force-remove must preserve and continue; the worktree and its index are gone afterwards.
       await removeWorktree(slot, { force: true })
       expect(existsSync(worktreePath)).toBe(false)
       expect((await $`git -C ${mainRepo} rev-parse refs/heads/wip/legacy-save`.text()).trim()).toBe(legacyTip)
 
-      // One preserve ref; the working-tree version is its tree, as before.
-      const refs = (await $`git -C ${mainRepo} for-each-ref --format=${"%(refname)"} refs/archive/`.text())
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-      expect(refs.length).toBe(1)
-      const ref = refs[0]!
-      expect(ref).toMatch(/^refs\/archive\/\d{4}-\d{2}-\d{2}\/worktree\/wt6-preserve-.*-[0-9a-f]{40}$/u)
+      // The slot's own branch now ends in the snapshot; the working-tree version is its tree, as before.
+      const ref = `refs/heads/${slot}`
+      const saved = await branchTip(mainRepo, slot)
+      expect(saved).not.toBe(tipBefore)
+      expect((await $`git -C ${mainRepo} log -1 --format=%s ${ref}`.text()).trim()).toBe(
+        `snapshot of unsaved work: ${slot} from ${worktreePath} (.)`,
+      )
       expect(await $`cd ${mainRepo} && git show ${ref}:README.md`.text()).toBe("main\nworking-B\n")
       expect(await $`git -C ${mainRepo} show ${ref + ":untracked.txt"}`.text()).toBe("untracked-C\n")
-      const remote = join(sandbox, "origin.git")
-      expect((await $`git -C ${remote} rev-parse ${ref}`.text()).trim()).toBe(
-        (await $`git -C ${mainRepo} rev-parse ${ref}`.text()).trim(),
-      )
-      expect(await $`git -C ${remote} show ${ref + ":README.md"}`.text()).toBe("main\nworking-B\n")
-      expect(await $`git -C ${remote} show ${ref + "^2:README.md"}`.text()).toBe("main\nstaged-A\n")
-      expect(await $`git -C ${remote} show ${ref + ":untracked.txt"}`.text()).toBe("untracked-C\n")
 
       // BOTH versions are reachable from the durable ref: the staged blob too, not only the working-tree blob.
       const reachable = (await $`cd ${mainRepo} && git rev-list --objects ${ref}`.text())
         .split("\n")
         .map((line) => line.split(" ")[0])
-      expect(reachable, "the working-tree blob is reachable from the preserve ref").toContain(workingBlob)
-      expect(reachable, "the staged blob is reachable from the preserve ref").toContain(stagedBlob)
-      // The staged version is the ref's second parent, parented at HEAD like the preserve commit itself.
+      expect(reachable, "the working-tree blob is reachable from the slot branch").toContain(workingBlob)
+      expect(reachable, "the staged blob is reachable from the slot branch").toContain(stagedBlob)
+      // The staged version is the ref's second parent, parented at HEAD like the snapshot commit itself.
       expect(await $`cd ${mainRepo} && git show ${ref}^2:README.md`.text()).toBe("main\nstaged-A\n")
       const parents = (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${ref}`.text()).trim().split(" ")
       expect(parents).toHaveLength(3)
+      expect(parents[1]).toBe(tipBefore)
       expect((await $`cd ${mainRepo} && git rev-parse ${ref}^2^`.text()).trim()).toBe(parents[1])
-      // Loud: the ref and the staged read were printed to the operator.
-      expect(loggedRef()).toBeDefined()
+      // Local only: nothing was pushed, and no refs/archive anywhere.
+      expect(await allRefs(remote)).toBe(remoteBefore)
+      await expectNoArchive(mainRepo, remote)
+      // Loud: the branch and the staged read were printed to the operator.
+      expect(loggedBranch(slot)).toBe(true)
       expect(
         consoleLogSpy.mock.calls.some((call: unknown[]) =>
           call
             .map((a) => String(a))
             .join(" ")
-            .includes(`git show ${ref.replace("refs/heads/", "")}^2:<path>`),
+            .includes(`git show ${ref}^2:<path>`),
         ),
       ).toBe(true)
     } finally {
@@ -1580,34 +1687,37 @@ process.exit(result.exitCode)
     const mainRepo = await buildSubmoduleMain()
     const slot = "sub-staged"
     const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const origins = [join(sandbox, "origin.git"), join(sandbox, "sub")]
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
       await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false, base: "HEAD" })
+      const branch = await attachedBranch(worktreePath)
       const worktreeSub = join(worktreePath, "vendor/sub")
       writeFileSync(join(worktreeSub, "file.txt"), "staged-A\n")
       await $`cd ${worktreeSub} && git add file.txt`.quiet()
       const stagedBlob = (await $`cd ${worktreeSub} && git rev-parse :file.txt`.text()).trim()
       writeFileSync(join(worktreeSub, "file.txt"), "working-B\n")
+      const originsBefore = await Promise.all(origins.map(allRefs))
 
       await removeWorktree(slot, { force: true })
       expect(existsSync(worktreePath)).toBe(false)
 
+      // The submodule's work lives on a branch of the same name in the MAIN submodule store.
       const mainSub = join(mainRepo, "vendor/sub")
-      const subRefs = await preserveRefs(mainSub, slot)
-      expect(subRefs.length).toBe(1)
-      const subRef = subRefs[0]!
-      expect(await $`cd ${mainSub} && git show ${subRef}:file.txt`.text()).toBe("working-B\n")
-      expect(await $`cd ${mainSub} && git show ${subRef}^2:file.txt`.text()).toBe("staged-A\n")
-      const reachable = (await $`cd ${mainSub} && git rev-list --objects ${subRef}`.text())
+      const subTip = await branchTip(mainSub, branch)
+      expect(subTip).not.toBeNull()
+      expect(await $`cd ${mainSub} && git show ${branch}:file.txt`.text()).toBe("working-B\n")
+      expect(await $`cd ${mainSub} && git show ${branch}^2:file.txt`.text()).toBe("staged-A\n")
+      const reachable = (await $`cd ${mainSub} && git rev-list --objects ${branch}`.text())
         .split("\n")
         .map((line) => line.split(" ")[0])
       expect(reachable).toContain(stagedBlob)
-      // The superproject preserve ref still threads its gitlink to the sub preserve commit.
-      const superRefs = await preserveRefs(mainRepo, slot)
-      expect(superRefs.length).toBe(1)
-      const gitlink = (await $`cd ${mainRepo} && git ls-tree ${superRefs[0]!} vendor/sub`.text()).trim()
-      expect(gitlink).toContain((await $`cd ${mainSub} && git rev-parse ${subRef}`.text()).trim())
+      // The superproject's branch threads its gitlink to the sub snapshot commit.
+      const gitlink = (await $`cd ${mainRepo} && git ls-tree ${branch} vendor/sub`.text()).trim()
+      expect(gitlink).toContain(subTip!)
+      expect(await Promise.all(origins.map(allRefs))).toEqual(originsBefore)
+      await expectNoArchive(mainRepo, mainSub, ...origins)
     } finally {
       process.chdir(origCwd)
     }
@@ -1617,36 +1727,34 @@ process.exit(result.exitCode)
    * @level l2 @consumer @i/16-work-lifecycle/29101-bearly-preserve-loses-a-divergent-index-version @testonly none */
   test("a preserve whose index equals the working tree or HEAD keeps the single-parent commit it always had (29101)", async () => {
     const mainRepo = await buildMain()
-    const slot = "wt7"
-    const worktreePath = join(sandbox, "main-wt7")
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
-      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
-      // Unstaged edit: the index equals HEAD.
-      writeFileSync(join(worktreePath, "README.md"), "main\ndirty-edit\n")
-      const unstaged = await preserveSlotState(worktreePath, slot, mainRepo, {
-        includeAhead: false,
-        label: `${slot}-unstaged`,
-      })
-      expect(unstaged.preserved).toBe(true)
-      expect(unstaged.index).toBeUndefined()
-      expect(
-        (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${unstaged.sha}`.text()).trim().split(" "),
-      ).toHaveLength(2)
-      expect(await $`cd ${mainRepo} && git show ${unstaged.sha}:README.md`.text()).toBe("main\ndirty-edit\n")
-      // Staged edit equal to the working tree: the index equals the working-tree snapshot.
-      await $`cd ${worktreePath} && git add README.md`.quiet()
-      const staged = await preserveSlotState(worktreePath, slot, mainRepo, {
-        includeAhead: false,
-        label: `${slot}-staged`,
-      })
-      expect(staged.preserved).toBe(true)
-      expect(staged.index).toBeUndefined()
-      expect(
-        (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${staged.sha}`.text()).trim().split(" "),
-      ).toHaveLength(2)
-      expect(await $`cd ${mainRepo} && git show ${staged.sha}:README.md`.text()).toBe("main\ndirty-edit\n")
+      // One slot per shape: a preserve advances the slot's own branch, so a second preserve in the same slot would
+      // start from a different HEAD.
+      for (const [slot, stage] of [
+        ["wt7", false], // unstaged edit: the index equals HEAD
+        ["wt8", true], // staged edit equal to the working tree: the index equals the working-tree snapshot
+      ] as const) {
+        const worktreePath = join(sandbox, `main-${slot}`)
+        await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+        const tipBefore = await branchTip(mainRepo, slot)
+        writeFileSync(join(worktreePath, "README.md"), "main\ndirty-edit\n")
+        if (stage) await $`cd ${worktreePath} && git add README.md`.quiet()
+        const result = await preserveSlotState(worktreePath, slot, mainRepo, {
+          includeAhead: false,
+          label: `${slot}-${stage ? "staged" : "unstaged"}`,
+        })
+        expect(result.preserved, slot).toBe(true)
+        expect(result.ref).toBe(`refs/heads/${slot}`)
+        expect(result.index).toBeUndefined()
+        expect(await branchTip(mainRepo, slot)).toBe(result.sha)
+        const parents = (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${result.sha}`.text()).trim().split(" ")
+        expect(parents, slot).toHaveLength(2)
+        expect(parents[1]).toBe(tipBefore)
+        expect(await $`cd ${mainRepo} && git show ${result.sha}:README.md`.text()).toBe("main\ndirty-edit\n")
+      }
+      await expectNoArchive(mainRepo)
     } finally {
       process.chdir(origCwd)
     }
@@ -1675,6 +1783,7 @@ process.exit(result.exitCode)
       writeFileSync(join(worktreePath, "README.md"), "main\nleft\n")
       writeFileSync(join(worktreePath, tabbed), "left\n")
       await commitAll(worktreePath, "left")
+      const tipBefore = await branchTip(mainRepo, slot)
       const merge = await $`cd ${worktreePath} && git merge other`.nothrow().quiet()
       expect(merge.exitCode).not.toBe(0)
       expect((await $`cd ${worktreePath} && git ls-files --unmerged`.text()).trim()).not.toBe("")
@@ -1682,30 +1791,35 @@ process.exit(result.exitCode)
       await removeWorktree(slot, { force: true })
       expect(existsSync(worktreePath)).toBe(false)
 
-      const refs = await preserveRefs(mainRepo, slot)
-      expect(refs.length).toBe(1)
-      const ref = refs[0]!
-      // The ref's tree holds the working tree as it was, conflict markers included; the index resolved to stage 2,
-      // which here equals HEAD's version, so no second parent.
+      const ref = `refs/heads/${slot}`
+      expect(await branchTip(mainRepo, slot)).not.toBe(tipBefore)
+      // The branch's snapshot holds the working tree as it was, conflict markers included; the index resolved to
+      // stage 2, which here equals HEAD's version, so no second parent.
       expect(await $`cd ${mainRepo} && git show ${ref}:README.md`.text()).toContain("<<<<<<<")
-      expect((await $`cd ${mainRepo} && git rev-list --parents -n 1 ${ref}`.text()).trim().split(" ")).toHaveLength(2)
+      const parents = (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${ref}`.text()).trim().split(" ")
+      expect(parents).toHaveLength(2)
+      expect(parents[1]).toBe(tipBefore)
       const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
-      const line = log.split("\n").find((entry) => entry.includes(`ref=${ref.replace("refs/heads/", "")}`))
+      const line = log.split("\n").find((entry) => entry.includes(`ref=${ref} `))
       expect(line, log).toBeDefined()
       expect(line).toContain("unmerged=README.md:")
       expect(line).toContain(`/${rightBlob}`)
       // The tabbed path survives whole, with no stage 1 (add/add) and the other side's blob as stage 3.
       expect(line).toContain(`${tabbed}:-/${rightTabbedBlob}`)
       expect(await $`cd ${mainRepo} && git show ${`${ref}:${tabbed}`}`.text()).toContain("<<<<<<<")
+      await expectNoArchive(mainRepo)
     } finally {
       process.chdir(origCwd)
     }
   }, 60_000)
 
-  test("reset --force PRESERVES ahead-of-origin/main commits", async () => {
+  // #42593: reset --force recreates (deletes) the tree's own branch, which holds the ahead commits, so it refuses
+  // rather than saving a refs/archive copy. The commits stay on the branch and in the slot.
+  test("reset --force REFUSES over ahead-of-origin/main commits and keeps them on the slot's branch", async () => {
     const mainRepo = await buildMain()
     const slot = "wt6"
     const worktreePath = join(sandbox, "main-wt6")
+    const origin = join(sandbox, "origin.git")
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
@@ -1714,24 +1828,19 @@ process.exit(result.exitCode)
       writeFileSync(join(worktreePath, "feature.txt"), "shipped\n")
       await $`cd ${worktreePath} && git add feature.txt && git commit -qm "ahead work"`.quiet()
       const aheadTip = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
+      const originBefore = await allRefs(origin)
 
-      await resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })
-
-      const refs = await preserveRefs(mainRepo, slot)
-      expect(refs.length).toBe(1)
-      const ref = refs[0]!
-      // Clean-but-ahead → ref points directly at the ahead tip (no snapshot commit).
-      const refSha = (await $`cd ${mainRepo} && git rev-parse ${ref}`.text()).trim()
-      expect(refSha).toBe(aheadTip)
-      const body = await $`cd ${mainRepo} && git show ${ref}:feature.txt`.text()
-      expect(body).toBe("shipped\n")
-
-      // Slot recreated at origin/main (0 ahead).
-      const aheadAfter = parseInt(
-        (await $`cd ${worktreePath} && git rev-list --count origin/main..HEAD`.text()).trim(),
-        10,
+      await expect(resetWorktree(slot, { force: true, install: false, direnv: false, hooks: false })).rejects.toThrow(
+        DELETES_BRANCH_REFUSAL,
       )
-      expect(aheadAfter).toBe(0)
+
+      expect(existsSync(worktreePath)).toBe(true)
+      expect(await branchTip(mainRepo, slot)).toBe(aheadTip)
+      expect((await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()).toBe(aheadTip)
+      expect(readFileSync(join(worktreePath, "feature.txt"), "utf8")).toBe("shipped\n")
+      expect((await $`cd ${worktreePath} && git status --porcelain`.text()).trim()).toBe("")
+      await expectNoArchive(mainRepo, origin)
+      expect(await allRefs(origin)).toBe(originBefore)
     } finally {
       process.chdir(origCwd)
     }
@@ -1793,24 +1902,26 @@ process.exit(result.exitCode)
       expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registrationBefore)
 
       // Force-remove — must preserve before destroying the isolated sub store.
+      const branch = await attachedBranch(worktreePath)
+      const origins = [join(sandbox, "origin.git"), join(sandbox, "sub")]
+      const originsBefore = await Promise.all(origins.map(allRefs))
       await removeWorktree(slot, { force: true })
       expect(existsSync(worktreePath)).toBe(false)
 
-      // The submodule preserve ref lives durably in the MAIN submodule store.
-      const subRefs = await preserveRefs(mainSub, slot)
-      expect(subRefs.length).toBe(1)
-      const subRef = subRefs[0]!
-      const filetxt = await $`cd ${mainSub} && git show ${subRef}:file.txt`.text()
+      // The submodule's work lives durably in the MAIN submodule store, on a branch named like the tree's own.
+      const subTip = await branchTip(mainSub, branch)
+      expect(subTip).not.toBeNull()
+      const filetxt = await $`cd ${mainSub} && git show ${branch}:file.txt`.text()
       expect(filetxt).toBe("modified-in-worktree\n")
-      const extratxt = await $`cd ${mainSub} && git show ${subRef}:extra.txt`.text()
+      const extratxt = await $`cd ${mainSub} && git show ${branch}:extra.txt`.text()
       expect(extratxt).toBe("untracked-precious\n")
 
-      // The superproject preserve ref threads its gitlink to the sub preserve commit.
-      const superRefs = await preserveRefs(mainRepo, slot)
-      expect(superRefs.length).toBe(1)
-      const gitlink = (await $`cd ${mainRepo} && git ls-tree ${superRefs[0]!} vendor/sub`.text()).trim()
-      const subTip = (await $`cd ${mainSub} && git rev-parse ${subRef}`.text()).trim()
-      expect(gitlink).toContain(subTip)
+      // The superproject's branch threads its gitlink to the sub snapshot commit.
+      const gitlink = (await $`cd ${mainRepo} && git ls-tree ${branch} vendor/sub`.text()).trim()
+      expect(gitlink).toContain(subTip!)
+      // Local only: nothing pushed, no refs/archive anywhere.
+      expect(await Promise.all(origins.map(allRefs))).toEqual(originsBefore)
+      await expectNoArchive(mainRepo, mainSub, ...origins)
     } finally {
       process.chdir(origCwd)
     }
@@ -1883,7 +1994,7 @@ process.exit(result.exitCode)
       const branchSha = (await $`cd ${mainRepo} && git rev-parse refs/heads/${slot}`.text()).trim()
       expect(branchSha).toBe(orphanTip)
 
-      const preservesBefore = await preserveRefs(mainRepo, slot)
+      const preservesBefore = await archiveRefs(mainRepo)
       const originalBase = (await $`cd ${mainRepo} && git rev-parse main`.text()).trim()
       const recreate = (base?: string) =>
         createWorktree(slot, undefined, {
@@ -1897,7 +2008,7 @@ process.exit(result.exitCode)
       expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining("origin/main"))
       expect(existsSync(worktreePath)).toBe(false)
       expect((await $`cd ${mainRepo} && git rev-parse refs/heads/${slot}`.text()).trim()).toBe(orphanTip)
-      expect(await preserveRefs(mainRepo, slot)).toEqual(preservesBefore)
+      expect(await archiveRefs(mainRepo)).toEqual(preservesBefore)
 
       // Even when origin contains the work, an explicit older base must not
       // overwrite it. The decision belongs to the selected base, not origin/main.
@@ -1909,7 +2020,7 @@ process.exit(result.exitCode)
       // A base containing the slot's commits is safe and needs no preservation.
       await recreate()
       expect((await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()).toBe(orphanTip)
-      expect(await preserveRefs(mainRepo, slot)).toEqual(preservesBefore)
+      expect(await archiveRefs(mainRepo)).toEqual(preservesBefore)
     } finally {
       process.chdir(origCwd)
     }
@@ -1919,25 +2030,42 @@ process.exit(result.exitCode)
    * @failure git worktree --force builds refs/heads/wip//absolute/path when the caller passes a path
    * @level l2
    * @consumer vendor/bearly/tools/worktree.ts removeWorktree preserveSlotState — production default label
+   * #42593: the custody ref is now the tree's own branch; a path and a bare name must reach the same valid one.
    */
-  test("removeWorktree --force with an absolute path preserves to the same valid slot ref as the bare name (23216)", async () => {
+  test("removeWorktree --force with an absolute path keeps the work on the same valid slot branch as the bare name (23216)", async () => {
     const mainRepo = await buildMain()
-    const slot = "wt5"
-    const worktreePath = join(sandbox, "main-wt5")
     const origCwd = process.cwd()
     try {
       process.chdir(mainRepo)
-      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
-      writeFileSync(join(worktreePath, "scratch.txt"), "absolute-path-precious\n")
+      const refsBefore = (await allRefs(mainRepo)).split("\n").filter(Boolean)
+      for (const [slot, byPath] of [
+        ["wt5", true],
+        ["wt6", false],
+      ] as const) {
+        const worktreePath = join(sandbox, `main-${slot}`)
+        await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+        expect(await attachedBranch(worktreePath)).toBe(slot)
+        const tipBefore = await branchTip(mainRepo, slot)
+        writeFileSync(join(worktreePath, "scratch.txt"), `${slot} precious\n`)
 
-      await removeWorktree(worktreePath, { force: true })
-      expect(existsSync(worktreePath)).toBe(false)
+        await removeWorktree(byPath ? worktreePath : slot, { force: true })
+        expect(existsSync(worktreePath)).toBe(false)
 
-      const refs = await preserveRefs(mainRepo, slot)
-      expect(refs).toEqual([expect.stringMatching(/^refs\/archive\/\d{4}-\d{2}-\d{2}\/worktree\/wt5-preserve-/)])
-      const scratch = await $`cd ${mainRepo} && git show ${refs[0]!}:scratch.txt`.text()
-      expect(scratch).toBe("absolute-path-precious\n")
-      expect(refs[0]!.includes("//")).toBe(false)
+        expect((await $`git -C ${mainRepo} rev-parse ${`${slot}^`}`.text()).trim()).toBe(tipBefore)
+        expect(await $`git -C ${mainRepo} show ${`${slot}:scratch.txt`}`.text()).toBe(`${slot} precious\n`)
+        expect(loggedBranch(slot)).toBe(true)
+      }
+      // Each removal wrote only its slot branch: no new ref, no path-shaped name, no archive.
+      const names = (await allRefs(mainRepo))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => line.split(" ")[0]!)
+      expect(names.filter((name) => !refsBefore.some((line) => line.startsWith(`${name} `)))).toEqual([
+        "refs/heads/wt5",
+        "refs/heads/wt6",
+      ])
+      expect(names.some((name) => name.includes("//") || name.includes(sandbox))).toBe(false)
+      await expectNoArchive(mainRepo, join(sandbox, "origin.git"))
     } finally {
       process.chdir(origCwd)
     }
@@ -1967,7 +2095,55 @@ process.exit(result.exitCode)
       expect(existsSync(worktreePath)).toBe(true)
       expect(readFileSync(join(worktreePath, "scratch.txt"), "utf8")).toBe("must-not-be-discarded\n")
       expect(await $`cd ${mainRepo} && git for-each-ref --format=${"%(refname) %(objectname)"}`.text()).toBe(refsBefore)
-      expect(await preserveRefs(mainRepo, slot)).toEqual([])
+      expect(await archiveRefs(mainRepo)).toEqual([])
+    } finally {
+      process.chdir(origCwd)
+    }
+  }, 60_000)
+})
+
+/**
+ * #42593 (@chief 44f97b6e): retiring a clean tree whose submodule pin exists only in that tree wrote
+ * refs/archive/... into every store and pushed it to origin. GitHub refuses that push, so such a tree could never be
+ * retired, and the archive ref breaks the one-real-branch-per-issue rule. Whatever remove does with that work,
+ * it writes no refs/archive ref in any store and pushes nothing to any origin.
+ * @failure remove writes refs/archive refs and pushes them to origin @level l2 @consumer #42593 worktree removal
+ * @testonly none
+ */
+describe("#42593 remove never writes or pushes refs/archive", () => {
+  test("a clean tree whose submodule pin exists only in it leaves no refs/archive anywhere and pushes nothing", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "pin-only"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const origCwd = process.cwd()
+    const archiveRefs = async (repo: string) =>
+      (await $`git -C ${repo} for-each-ref --format=${"%(refname)"} refs/archive`.text()).trim()
+    const allRefs = async (repo: string) =>
+      await $`git -C ${repo} for-each-ref --format=${"%(refname) %(objectname)"}`.text()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false, base: "HEAD" })
+      const worktreeSub = join(worktreePath, "vendor/sub")
+      writeFileSync(join(worktreeSub, "file.txt"), "pinned-only-here\n")
+      await $`git -C ${worktreeSub} commit -qam ${"pin only here"}`.quiet()
+      await commitAll(worktreePath, "move the pin")
+      const subOrigin = join(sandbox, "sub")
+      const rootOrigin = join(sandbox, "origin.git")
+      const branch = (await $`git -C ${worktreePath} symbolic-ref --short HEAD`.text()).trim()
+      const pin = (await $`git -C ${worktreeSub} rev-parse HEAD`.text()).trim()
+      const subOriginBefore = await allRefs(subOrigin)
+      const rootOriginBefore = await allRefs(rootOrigin)
+
+      await removeWorktree(slot, {})
+      expect(existsSync(worktreePath)).toBe(false)
+      // The pin is kept on the tree's own issue branch, by the same name, in the main submodule store (@cto ec4d8055).
+      expect((await $`git -C ${join(mainRepo, "vendor/sub")} rev-parse refs/heads/${branch}`.text()).trim()).toBe(pin)
+
+      for (const repo of [mainRepo, join(mainRepo, "vendor/sub"), subOrigin, rootOrigin]) {
+        expect(await archiveRefs(repo), repo).toBe("")
+      }
+      expect(await allRefs(subOrigin)).toBe(subOriginBefore)
+      expect(await allRefs(rootOrigin)).toBe(rootOriginBefore)
     } finally {
       process.chdir(origCwd)
     }
