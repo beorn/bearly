@@ -4175,8 +4175,10 @@ ${BOLD}USAGE${RESET}
   bun worktree reset <name> [--force]   Recreate worktree at origin/main (DCG-safe slot recovery)
   bun worktree preserve <name> [--json] [--check]
                                         Preserve a dirty or ahead slot; exit 0 preserved, 3 nothing to preserve
-                                        --check: write nothing; exit 0 would preserve, 3 nothing to preserve,
-                                        4 a real preserve would refuse (its message on stderr). A check, not a promise.
+                                        --check: write nothing but may fast-forward origin/main to the live
+                                        target (a fetch cache, hh #43474); exit 0 would preserve, 3 nothing to
+                                        preserve, 4 a real preserve would refuse (its message on stderr). A check,
+                                        not a promise.
   bun worktree path <name>              Print the resolved slot path (pool-aware)
   bun worktree list                     Detailed worktree status
   bun worktree gc                       Prune stale agent-isolation clones (.claude/worktrees/agent-*)
