@@ -72,7 +72,7 @@ const CYAN = "\x1b[36m"
 
 const info = (msg: string) => console.log(`${BLUE}→${RESET} ${msg}`)
 const success = (msg: string) => console.log(`${GREEN}✓${RESET} ${msg}`)
-const warn = (msg: string) => console.log(`${YELLOW}⚠${RESET} ${msg}`)
+const warn = (msg: string) => console.error(`${YELLOW}⚠${RESET} ${msg}`)
 const error = (msg: string) => console.error(`${RED}✗${RESET} ${msg}`)
 
 /** Internal parent→delegate handoff after the parent has fetched and verified the base. */

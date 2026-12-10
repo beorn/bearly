@@ -639,6 +639,8 @@ process.exit(result.exitCode)
     writeFileSync(join(destination, "dirt.txt"), "preserved across the CLI boundary\n")
     await $`git -C ${destination} add dirt.txt`.quiet()
     writeFileSync(join(destination, "dirt.txt"), "the working-tree version\n")
+    // A failed log append warns without making the saved branch unusable or corrupting its receipt (#43504).
+    mkdirSync(join(mainRepo, ".git", "worktree-preserve.log"))
     const dirty = spawnSync("bun", [cli, "preserve", destination, "--json"], {
       cwd: mainRepo,
       encoding: "utf8",
@@ -646,6 +648,7 @@ process.exit(result.exitCode)
     })
     expect(dirty.status, `${dirty.stdout}\n${dirty.stderr}`).toBe(0)
     const receipt = JSON.parse(dirty.stdout.trim()) as { ref: string; sha: string; index?: string }
+    expect(dirty.stderr).toContain("preserve: could not append durable log line")
     expect(receipt).toMatchObject({
       schema: "bearly-worktree-preserve/1",
       preserved: true,
