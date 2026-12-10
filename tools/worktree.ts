@@ -2429,17 +2429,46 @@ async function snapshotDirtyRepo(
     // preserve stays the single-parent commit it always was.
     const separateIndex = indexTree !== undefined && indexTree !== tree && indexTree !== headTree
     if (published !== undefined) {
-      const [publishedTree, firstParent, index, ...extraParents] = (
-        await preserveGit(published.store, ["show", "-s", "--format=%T %P", published.sha])
-      ).split(" ")
-      const indexMatches = separateIndex
-        ? index !== undefined &&
-          (await preserveGit(published.store, ["show", "-s", "--format=%T %P", index])) === `${indexTree} ${head}`
-        : index === undefined
-      if (publishedTree !== tree || firstParent !== head || extraParents.length !== 0 || !indexMatches) {
-        throw new Error(`preserve: published snapshot ${published.sha} does not match the current worktree and index in ${repoPath}`)
+      const [publishedTree, parents, subject] = (
+        await preserveGit(published.store, ["show", "-s", "--format=%T%n%P%n%s", published.sha])
+      ).split("\n")
+      const [firstParent, index, ...extraParents] = (parents ?? "").split(" ")
+      if (published.sha === head) {
+        // Updating the attached branch leaves the index alone. A second close
+        // can still see the original staged tree after the local update.
+        if (
+          publishedTree === tree &&
+          subject?.startsWith("preserve ") &&
+          firstParent &&
+          extraParents.length === 0 &&
+          unmerged.length === 0
+        ) {
+          const originalTree = await preserveGit(published.store, ["rev-parse", `${firstParent}^{tree}`])
+          if (indexTree === tree || (index === undefined && indexTree === originalTree)) {
+            return { sha: head, unmerged }
+          }
+          if (
+            index !== undefined &&
+            (await preserveGit(published.store, ["show", "-s", "--format=%T %P", index])) ===
+              `${indexTree} ${firstParent}`
+          ) {
+            return { sha: head, index, unmerged }
+          }
+        }
+        // Teardown or an intervening edit changed the bytes. The published
+        // commit is HEAD, so a new snapshot can safely extend it.
+      } else {
+        const indexMatches = separateIndex
+          ? index !== undefined &&
+            (await preserveGit(published.store, ["show", "-s", "--format=%T %P", index])) === `${indexTree} ${head}`
+          : index === undefined
+        if (publishedTree !== tree || firstParent !== head || extraParents.length !== 0 || !indexMatches) {
+          throw new Error(
+            `preserve: published snapshot ${published.sha} does not match the current worktree and index in ${repoPath}`,
+          )
+        }
+        return { sha: published.sha, ...(index === undefined ? {} : { index }), unmerged }
       }
-      return { sha: published.sha, ...(index === undefined ? {} : { index }), unmerged }
     }
     let index: string | undefined
     if (separateIndex) {
@@ -3080,9 +3109,13 @@ export async function preserveSlotState(
           ? `preserve ${label} (${repo.path})`
           : `snapshot of unsaved work: ${custody.replace(/^refs\/heads\//u, "")} from ${worktreePath} (${repo.path})`
       const published = publishedSnapshots.get(repo.path)
+      const alreadyPublished =
+        destinations?.get(repo.path)?.expectedRemote === repo.head ? { store: repo.primary, sha: repo.head } : undefined
       const snapshot =
-        published !== undefined || repo.dirty || (gitlinks !== undefined && !(await gitlinksRecorded(repo.root, gitlinks)))
-          ? await snapshotDirtyRepo(repo.root, message, gitlinks, localExclusions, published)
+        published !== undefined ||
+        repo.dirty ||
+        (gitlinks !== undefined && !(await gitlinksRecorded(repo.root, gitlinks)))
+          ? await snapshotDirtyRepo(repo.root, message, gitlinks, localExclusions, published ?? alreadyPublished)
           : { sha: repo.head, unmerged: [] }
       snapshots.push({ repo, snapshot })
       if (repo.path !== ".") {
@@ -3129,13 +3162,16 @@ export async function preserveSlotState(
         ] as const) {
           if (old !== null) await requirePreserveAncestor(repo.primary, old, saved, scope, refFull)
         }
-        const publication = destination.expectedRemote === saved ? undefined : await superPush({
-          repo: repo.primary,
-          remote: destination.remote,
-          refspecs: [`${saved}:${refFull}`],
-          forceWithLease: [`${refFull}:${destination.expectedRemote ?? ""}`],
-          recurseSubmodules: "check",
-        })
+        const publication =
+          destination.expectedRemote === saved
+            ? undefined
+            : await superPush({
+                repo: repo.primary,
+                remote: destination.remote,
+                refspecs: [`${saved}:${refFull}`],
+                forceWithLease: [`${refFull}:${destination.expectedRemote ?? ""}`],
+                recurseSubmodules: "check",
+              })
         if (publication !== undefined && publication.state !== "updated" && publication.state !== "unchanged") {
           // A push can be accepted before its caller sees a transport error.
           const observed = await preserveRemoteRef(repo.primary, destination.remote, refFull)

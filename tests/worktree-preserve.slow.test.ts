@@ -395,7 +395,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
         '#!/usr/bin/env bun\nif (process.argv[2] === "prepared" && (await Bun.stdin.text()).includes("refs/heads/wt7")) process.exit(1)\n',
       )
       chmodSync(hook, 0o755)
-      const preserve = (expectedRemote: string | null) =>
+      const preserve = (expectedRemote: string | null, expectedLocal = head) =>
         preserveSlotState(worktreePath, slot, mainRepo, {
           quiet: true,
           selectDestinations: async () =>
@@ -405,7 +405,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
                 {
                   ref: `refs/heads/${slot}`,
                   remote: "origin",
-                  expectedLocal: head,
+                  expectedLocal,
                   expectedRemote,
                 },
               ],
@@ -416,7 +416,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       const remote = join(sandbox, "origin.git")
       expect(await $`git -C ${remote} show refs/heads/${slot}:README.md`.text()).toBe("working survives CAS refusal\n")
       expect(readFileSync(join(worktreePath, "README.md"), "utf8")).toBe("working survives CAS refusal\n")
-      const saved = await branchTip(remote, slot)
+      const saved = (await $`git -C ${remote} rev-parse refs/heads/${slot}`.text()).trim()
       expect(await $`git -C ${remote} show refs/heads/${slot}^2:README.md`.text()).toBe(staged)
       rmSync(hook)
 
@@ -433,6 +433,17 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       expect(await preserve(saved)).toMatchObject({ preserved: true, sha: saved })
       expect(await branchTip(mainRepo, slot)).toBe(saved)
       expect(await branchTip(remote, slot)).toBe(saved)
+      expect(await preserve(saved, saved)).toMatchObject({ preserved: true, sha: saved })
+      expect(await branchTip(remote, slot)).toBe(saved)
+
+      writeFileSync(file, "staged after publication\n")
+      await $`git -C ${worktreePath} add README.md`.quiet()
+      writeFileSync(file, "working after publication\n")
+      const next = await preserve(saved, saved)
+      expect(next.preserved).toBe(true)
+      expect(await $`git -C ${remote} rev-parse refs/heads/${slot}^1`.text()).toBe(`${saved}\n`)
+      expect(await $`git -C ${remote} show refs/heads/${slot}:README.md`.text()).toBe("working after publication\n")
+      expect(await $`git -C ${remote} show refs/heads/${slot}^2:README.md`.text()).toBe("staged after publication\n")
       expect(await archiveRefs(mainRepo)).toEqual([])
     } finally {
       process.chdir(originalCwd)
@@ -2476,7 +2487,9 @@ describe("preserve's captured default target (hh #43515)", () => {
       })
       expect(result).toMatchObject({ preserved: true, ref: `refs/heads/${slot}` })
       const named = `preserve: default target for . moved by fast-forward ${captured} -> ${moved[0]}; judged against ${captured}`
-      expect(consoleErrorSpy.mock.calls.map((call: unknown[]) => String(call[0]))).toContainEqual(expect.stringContaining(named))
+      expect(consoleErrorSpy.mock.calls.map((call: unknown[]) => String(call[0]))).toContainEqual(
+        expect.stringContaining(named),
+      )
       const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
       expect(log).toContain(`target-moved=.:${captured}->${moved[0]}`)
     } finally {
