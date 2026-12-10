@@ -373,7 +373,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
 
   /** @failure 30814: remote acceptance followed by a local CAS failure can hide saved bytes and claim success.
    * @level l2 @consumer yrd env close through the public Bearly preserve function @testonly none */
-  test("selected branch keeps remote custody and source when local CAS refuses", async () => {
+  test("selected branch keeps remote custody when local CAS refuses and reuses it on retry", async () => {
     const mainRepo = await buildMain()
     const slot = "wt7"
     const worktreePath = join(sandbox, "main-wt7")
@@ -382,7 +382,12 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
       process.chdir(mainRepo)
       await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
       const head = (await $`git -C ${worktreePath} rev-parse HEAD`.text()).trim()
-      writeFileSync(join(worktreePath, "README.md"), "working survives CAS refusal\n")
+      const file = join(worktreePath, "README.md")
+      const staged = "staged survives CAS refusal\n"
+      const working = "working survives CAS refusal\n"
+      writeFileSync(file, staged)
+      await $`git -C ${worktreePath} add README.md`.quiet()
+      writeFileSync(file, working)
       const common = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
       const hook = join(common, "hooks/reference-transaction")
       writeFileSync(
@@ -390,7 +395,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
         '#!/usr/bin/env bun\nif (process.argv[2] === "prepared" && (await Bun.stdin.text()).includes("refs/heads/wt7")) process.exit(1)\n',
       )
       chmodSync(hook, 0o755)
-      await expect(
+      const preserve = (expectedRemote: string | null) =>
         preserveSlotState(worktreePath, slot, mainRepo, {
           quiet: true,
           selectDestinations: async () =>
@@ -401,16 +406,33 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
                   ref: `refs/heads/${slot}`,
                   remote: "origin",
                   expectedLocal: head,
-                  expectedRemote: null,
+                  expectedRemote,
                 },
               ],
             ]),
-        }),
-      ).rejects.toThrow(/update-ref.*refs\/heads\/wt7/u)
+        })
+      await expect(preserve(null)).rejects.toThrow(/update-ref.*refs\/heads\/wt7/u)
       expect((await $`git -C ${mainRepo} rev-parse refs/heads/${slot}`.text()).trim()).toBe(head)
       const remote = join(sandbox, "origin.git")
       expect(await $`git -C ${remote} show refs/heads/${slot}:README.md`.text()).toBe("working survives CAS refusal\n")
       expect(readFileSync(join(worktreePath, "README.md"), "utf8")).toBe("working survives CAS refusal\n")
+      const saved = await branchTip(remote, slot)
+      expect(await $`git -C ${remote} show refs/heads/${slot}^2:README.md`.text()).toBe(staged)
+      rmSync(hook)
+
+      writeFileSync(file, "staged changed since publication\n")
+      await $`git -C ${worktreePath} add README.md`.quiet()
+      writeFileSync(file, working)
+      await expect(preserve(saved)).rejects.toThrow("does not match the current worktree and index")
+      expect(await branchTip(remote, slot)).toBe(saved)
+      expect(await branchTip(mainRepo, slot)).toBe(head)
+
+      writeFileSync(file, staged)
+      await $`git -C ${worktreePath} add README.md`.quiet()
+      writeFileSync(file, working)
+      expect(await preserve(saved)).toMatchObject({ preserved: true, sha: saved })
+      expect(await branchTip(mainRepo, slot)).toBe(saved)
+      expect(await branchTip(remote, slot)).toBe(saved)
       expect(await archiveRefs(mainRepo)).toEqual([])
     } finally {
       process.chdir(originalCwd)

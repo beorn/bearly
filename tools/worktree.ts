@@ -2385,6 +2385,7 @@ async function snapshotDirtyRepo(
   message: string,
   gitlinkOverrides?: Map<string, string>,
   excludedSubmodules: readonly string[] = [],
+  published?: { store: string; sha: string },
 ): Promise<DirtySnapshot> {
   const tmpDir = mkdtempSync(join(tmpdir(), "wt-preserve-idx-"))
   const idxEnv = { ...process.env, GIT_INDEX_FILE: join(tmpDir, "index") }
@@ -2426,8 +2427,22 @@ async function snapshotDirtyRepo(
     if (headTreeRes.exitCode !== 0 || !headTree) throw new Error(`preserve: cannot read HEAD's tree in ${repoPath}`)
     // The staged index gets its own commit only when it differs from both the working tree and HEAD; an ordinary
     // preserve stays the single-parent commit it always was.
+    const separateIndex = indexTree !== undefined && indexTree !== tree && indexTree !== headTree
+    if (published !== undefined) {
+      const [publishedTree, firstParent, index, ...extraParents] = (
+        await preserveGit(published.store, ["show", "-s", "--format=%T %P", published.sha])
+      ).split(" ")
+      const indexMatches = separateIndex
+        ? index !== undefined &&
+          (await preserveGit(published.store, ["show", "-s", "--format=%T %P", index])) === `${indexTree} ${head}`
+        : index === undefined
+      if (publishedTree !== tree || firstParent !== head || extraParents.length !== 0 || !indexMatches) {
+        throw new Error(`preserve: published snapshot ${published.sha} does not match the current worktree and index in ${repoPath}`)
+      }
+      return { sha: published.sha, ...(index === undefined ? {} : { index }), unmerged }
+    }
     let index: string | undefined
-    if (indexTree !== undefined && indexTree !== tree && indexTree !== headTree) {
+    if (separateIndex) {
       const indexMessage = `${message} [staged index]`
       const indexRes = await safeExec(
         $`cd ${repoPath} && git ${PRESERVE_IDENT} commit-tree ${indexTree} -p ${head} -m ${indexMessage}`,
@@ -2962,6 +2977,7 @@ export async function preserveSlotState(
   }
   if (!dirty && !ahead) return { ...empty, ...observations, ...skippedObservation }
   const reason: NonNullable<PreserveResult["reason"]> = dirty && ahead ? "dirty+ahead" : dirty ? "dirty" : "ahead"
+  const publishedSnapshots = new Map<string, { store: string; sha: string }>()
   // Validate the complete batch before creating even one recovery ref. Null is
   // an observed absent ref; a failed read never becomes null.
   if (destinations !== undefined) {
@@ -3013,7 +3029,17 @@ export async function preserveSlotState(
         ["remote", destination.expectedRemote],
         ["primary", destination.expectedLocal],
       ] as const) {
-        if (old !== null) await requirePreserveAncestor(repo.primary, old, repo.head, scope, destination.ref)
+        if (old === null || old === repo.head) continue
+        const parents = (await preserveGit(repo.primary, ["show", "-s", "--format=%P", old])).split(" ")
+        if (parents[0] === repo.head) {
+          const previous = publishedSnapshots.get(repo.path)
+          if (previous !== undefined && previous.sha !== old) {
+            throw new Error(`preserve: local and remote destinations for ${destination.ref} hold different snapshots`)
+          }
+          publishedSnapshots.set(repo.path, { store: repo.primary, sha: old })
+        } else {
+          await requirePreserveAncestor(repo.primary, old, repo.head, scope, destination.ref)
+        }
       }
     }
   }
@@ -3029,7 +3055,9 @@ export async function preserveSlotState(
         `its issue records the attested finding`,
     )
   }
-  if (opts.validateOnly === true) return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
+  if (opts.validateOnly === true && publishedSnapshots.size === 0) {
+    return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
+  }
   const preservedSubs: PreservedSubmodule[] = []
   const overrides = new Map<string, Map<string, string>>()
   const written: { repo: string; ref: string; sha: string }[] = []
@@ -3037,6 +3065,7 @@ export async function preserveSlotState(
   let sha: string | undefined
   let rootIndex: string | undefined
   try {
+    const snapshots: { repo: (typeof repositories)[number]; snapshot: DirtySnapshot }[] = []
     for (const repo of [...repositories].reverse()) {
       const gitlinks = overrides.get(repo.path)
       if (!repo.dirty && !repo.ahead && gitlinks === undefined) continue
@@ -3050,10 +3079,20 @@ export async function preserveSlotState(
         custody === undefined
           ? `preserve ${label} (${repo.path})`
           : `snapshot of unsaved work: ${custody.replace(/^refs\/heads\//u, "")} from ${worktreePath} (${repo.path})`
+      const published = publishedSnapshots.get(repo.path)
       const snapshot =
-        repo.dirty || (gitlinks !== undefined && !(await gitlinksRecorded(repo.root, gitlinks)))
-          ? await snapshotDirtyRepo(repo.root, message, gitlinks, localExclusions)
+        published !== undefined || repo.dirty || (gitlinks !== undefined && !(await gitlinksRecorded(repo.root, gitlinks)))
+          ? await snapshotDirtyRepo(repo.root, message, gitlinks, localExclusions, published)
           : { sha: repo.head, unmerged: [] }
+      snapshots.push({ repo, snapshot })
+      if (repo.path !== ".") {
+        const parentLinks = overrides.get(repo.parent) ?? new Map<string, string>()
+        parentLinks.set(repo.parent === "." ? repo.path : repo.path.slice(repo.parent.length + 1), snapshot.sha)
+        overrides.set(repo.parent, parentLinks)
+      }
+    }
+    if (opts.validateOnly === true) return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
+    for (const { repo, snapshot } of snapshots) {
       const saved = snapshot.sha
       const destination = destinations?.get(repo.path)
       const refFull = destination?.ref ?? custody
@@ -3080,7 +3119,7 @@ export async function preserveSlotState(
       } else {
         const primaryStore = await preserveCommonStore(repo.primary)
         const environmentStore = await preserveCommonStore(repo.root)
-        if (primaryStore !== environmentStore) {
+        if (primaryStore !== environmentStore && !publishedSnapshots.has(repo.path)) {
           await ensureCommitObject({ repository: repo.primary, remote: repo.root, commit: saved, anchor: false })
         }
         await requirePreserveAncestor(repo.primary, repo.head, saved, "environment head", refFull)
@@ -3090,14 +3129,14 @@ export async function preserveSlotState(
         ] as const) {
           if (old !== null) await requirePreserveAncestor(repo.primary, old, saved, scope, refFull)
         }
-        const publication = await superPush({
+        const publication = destination.expectedRemote === saved ? undefined : await superPush({
           repo: repo.primary,
           remote: destination.remote,
           refspecs: [`${saved}:${refFull}`],
           forceWithLease: [`${refFull}:${destination.expectedRemote ?? ""}`],
           recurseSubmodules: "check",
         })
-        if (publication.state !== "updated" && publication.state !== "unchanged") {
+        if (publication !== undefined && publication.state !== "updated" && publication.state !== "unchanged") {
           // A push can be accepted before its caller sees a transport error.
           const observed = await preserveRemoteRef(repo.primary, destination.remote, refFull)
           if (observed === saved) {
@@ -3117,7 +3156,12 @@ export async function preserveSlotState(
         const localUpdates: Array<{ root: string; old: string | null }> = [
           { root: repo.primary, old: destination.expectedLocal },
         ]
-        if (primaryStore !== environmentStore) localUpdates.push({ root: repo.root, old: repo.head })
+        if (primaryStore !== environmentStore) {
+          if (publishedSnapshots.has(repo.path)) {
+            await ensureCommitObject({ repository: repo.root, remote: repo.primary, commit: saved, anchor: false })
+          }
+          localUpdates.push({ root: repo.root, old: repo.head })
+        }
         for (const update of localUpdates) {
           const old = update.old ?? "0".repeat(saved.length)
           try {
@@ -3152,9 +3196,6 @@ export async function preserveSlotState(
         sha: saved,
         ...(snapshot.index === undefined ? {} : { index: snapshot.index }),
       })
-      const parentLinks = overrides.get(repo.parent) ?? new Map<string, string>()
-      parentLinks.set(repo.parent === "." ? repo.path : repo.path.slice(repo.parent.length + 1), saved)
-      overrides.set(repo.parent, parentLinks)
     }
     if (sha === undefined || refShort === undefined) {
       throw new Error("preserve: child recovery did not produce its root recovery ref")
