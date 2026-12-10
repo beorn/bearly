@@ -2695,11 +2695,27 @@ async function preserveGit(repo: string, args: string[]): Promise<string> {
  * publish, so the removal failed and left them behind. Proof: every `git cherry` line is "-" (a patch-equivalent is
  * on target) and no merge commit is ahead, because cherry lists no merges and a merge can hold the only copy of a
  * change (@cto a11cee9d). A failed read throws by name; it never reads as merged.
+ *
+ * hh #43341: in a promisor (blob:none) clone with lazy fetching off, cherry dies on a target-side blob the fetch never
+ * brought. That proof is unavailable, not failed: the ahead commits read as unmerged, so they are preserved (the safe
+ * side, nothing dropped), and a warning names the missing object. Any other cherry failure still throws.
  */
 async function aheadMergedByPatch(repo: string, target: string, head: string): Promise<boolean> {
   const merges = await preserveGit(repo, ["rev-list", "--merges", head, `^${target}`])
   if (merges !== "") return false
-  const cherry = await preserveGit(repo, ["cherry", target, head])
+  const run = await safeExec($`git -C ${repo} ${["cherry", target, head]}`)
+  const missing = /could not fetch ([0-9a-f]{40,64}) from promisor remote/u.exec(run.stderr)?.[1]
+  if (run.exitCode !== 0 && missing !== undefined) {
+    warn(
+      `preserve: git cherry ${target} ${head} in ${repo} needs promisor object ${missing}, which was never fetched; ` +
+        `the ahead commits are kept as unmerged rather than proven landed`,
+    )
+    return false
+  }
+  if (run.exitCode !== 0) {
+    throw new Error(`preserve: git cherry ${target} ${head} failed in ${repo}: ${gitCommandError(run)}`)
+  }
+  const cherry = run.stdout.trim()
   const lines = cherry.split("\n").filter((line) => line !== "")
   return lines.length > 0 && lines.every((line) => line.startsWith("- "))
 }

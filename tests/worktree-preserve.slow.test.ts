@@ -1978,6 +1978,47 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
+  /** @failure preserve dies on `git cherry` when the target's new commits came in through a blob:none promisor fetch
+   * and lazy fetching is off: where both sides touch a path, the patch-id proof must read the target side's blobs, so the slot could be neither
+   * preserved nor closed. Measured hh #43341: yrd environment dev15-40044 (missing blob 03b0b105).
+   * @level l2 @consumer #43341 yrd env close --preserve @testonly none */
+  test("preserve keeps ahead work when the patch-id proof needs a blob a promisor fetch never brought (#43341)", async () => {
+    const mainRepo = await buildMain()
+    const slot = "wt6p"
+    const worktreePath = join(sandbox, "main-wt6p")
+    const origin = join(sandbox, "origin.git")
+    const origCwd = process.cwd()
+    const lazy = process.env.GIT_NO_LAZY_FETCH
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "feature.txt"), "only here\n")
+      await $`cd ${worktreePath} && git add feature.txt && git commit -qm "ahead work"`.quiet()
+      const aheadTip = (await $`cd ${worktreePath} && git rev-parse HEAD`.text()).trim()
+      // Main moves on elsewhere; this clone fetches it as a promisor, without blobs.
+      const elsewhere = join(sandbox, "elsewhere")
+      await $`git clone -q ${origin} ${elsewhere}`.quiet()
+      writeFileSync(join(elsewhere, "feature.txt"), "landed elsewhere\n")
+      await commitAll(elsewhere, "upstream change")
+      await $`cd ${elsewhere} && git push -q origin main`.quiet()
+      await $`git -C ${origin} config uploadpack.allowFilter true`.quiet()
+      await $`cd ${mainRepo} && git config remote.origin.promisor true && git config remote.origin.partialclonefilter blob:none`.quiet()
+      await $`cd ${mainRepo} && git fetch -q --filter=blob:none origin`.quiet()
+      process.env.GIT_NO_LAZY_FETCH = "1"
+
+      const result = await preserveSlotState(worktreePath, slot, mainRepo, { quiet: true, includeAhead: true })
+
+      expect(result.preserved).toBe(true)
+      expect(
+        (await $`git -C ${mainRepo} for-each-ref --contains ${aheadTip} ${"--format=%(refname)"}`.text()).trim(),
+      ).not.toBe("")
+    } finally {
+      if (lazy === undefined) delete process.env.GIT_NO_LAZY_FETCH
+      else process.env.GIT_NO_LAZY_FETCH = lazy
+      process.chdir(origCwd)
+    }
+  }, 60_000)
+
   /** @failure an ahead commit whose change main lacks is treated as merged and dropped without being kept
    * @level l2 @consumer #42528 patch-id proof keeps unmerged work; #42593 keeps it on the branch @testonly none */
   test("reset --force REFUSES and keeps the branch when one ahead commit has no patch-equivalent on main (#42528, #42593)", async () => {
