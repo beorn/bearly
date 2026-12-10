@@ -2451,7 +2451,7 @@ describe("preserve's captured default target (hh #43515)", () => {
       })
       expect(result).toMatchObject({ preserved: true, ref: `refs/heads/${slot}` })
       const named = `preserve: default target for . moved by fast-forward ${captured} -> ${moved[0]}; judged against ${captured}`
-      expect(consoleErrorSpy.mock.calls.map((call) => String(call[0]))).toContainEqual(expect.stringContaining(named))
+      expect(consoleErrorSpy.mock.calls.map((call: unknown[]) => String(call[0]))).toContainEqual(expect.stringContaining(named))
       const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
       expect(log).toContain(`target-moved=.:${captured}->${moved[0]}`)
     } finally {
