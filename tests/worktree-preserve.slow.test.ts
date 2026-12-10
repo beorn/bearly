@@ -1605,7 +1605,10 @@ process.exit(result.exitCode)
 
   /** Child fixture for hh #43334: a merge landed on the fetched origin copy, and a Yrd preview ref holding a commit with
    * the given tree and the landed merge's parents (a different message, so a different sha). */
-  async function previewBesideLandedMerge(child: string, previewTree: string): Promise<{ landed: string; preview: string; ref: string }> {
+  async function previewBesideLandedMerge(
+    child: string,
+    previewTree: string,
+  ): Promise<{ landed: string; preview: string; ref: string }> {
     const side = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m side`.text()).trim()
     const landed = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -p ${side} -m landed`.text()).trim()
     await $`git -C ${child} update-ref refs/gitomic/fetched/origin/heads/main ${landed}`.quiet()
