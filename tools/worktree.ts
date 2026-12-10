@@ -3190,6 +3190,39 @@ export async function removeWorktree(name: string, options: RemoveOptions = {}):
   await removeWorktreeWithAdmission(name, options)
 }
 
+/**
+ * #43375: after a verified removal, prune sweeps the whole repo's stale registrations, never this tree's. One it
+ * cannot recover belongs to another tree, so it is named as a warning and left for its owner; the removal's own
+ * steps decide the outcome.
+ */
+async function pruneOtherRegistrations(
+  mechanics: ReturnType<typeof poolWorktreeMechanics>,
+  worktreePath: string,
+): Promise<void> {
+  try {
+    await mechanics.prune({ operation: `pool worktree prune after removing ${worktreePath}` })
+  } catch (cause) {
+    const failures = cause instanceof AggregateError ? cause.errors : [cause]
+    for (const failure of failures) {
+      const message = failure instanceof Error ? failure.message : String(failure)
+      warn(`post-removal prune left a registration this removal does not own: ${message}`)
+    }
+  }
+}
+
+/** #43375: the removed tree's own branch delete fails loudly, naming the branch and git's error. */
+async function deleteRemovedTreeBranch(gitRoot: string, worktreePath: string, branchName: string): Promise<void> {
+  info(`Deleting branch: ${branchName}`)
+  const deleted = await safeExec($`cd ${gitRoot} && git branch -D ${branchName}`)
+  if (deleted.exitCode !== 0) {
+    throw new Error(
+      `worktree ${worktreePath} was removed, but deleting branch ${branchName} failed ` +
+        `(git branch -D exit ${String(deleted.exitCode)}): ${gitCommandError(deleted)}`,
+    )
+  }
+  success("Branch deleted")
+}
+
 async function removeWorktreeWithAdmission(
   name: string,
   options: RemoveOptions,
@@ -3375,17 +3408,14 @@ async function removeWorktreeWithAdmission(
   }
   success("Worktree removed")
 
-  // Prune
-  await mechanics.prune({ operation: `pool worktree prune after removing ${worktreePath}` })
+  await pruneOtherRegistrations(mechanics, worktreePath)
 
   // Delete branch if requested
   if (deleteBranch && branchName) {
     if (branchName === "main" || branchName === "master") {
       warn(`Not deleting protected branch: ${branchName}`)
     } else {
-      info(`Deleting branch: ${branchName}`)
-      await safeExec($`cd ${gitRoot} && git branch -D ${branchName} 2>/dev/null`)
-      success("Branch deleted")
+      await deleteRemovedTreeBranch(gitRoot, worktreePath, branchName)
     }
   }
 
