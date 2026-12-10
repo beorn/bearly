@@ -2937,10 +2937,23 @@ export async function preserveSlotState(
             needsPreserve: required.has(repo.path),
           })),
         )
+  // hh #43515 (@cto ba71413e): a shared store's origin/main is fast-forwarded by its updater after every merge, and a
+  // preserve takes minutes. A fast-forward of the captured target is accepted and named: judging against the older target
+  // only widens what reads as ahead, so nothing landed is dropped. A rewind or divergence still refuses.
+  const targetMoves: string[] = []
   if (destinations !== undefined) {
     for (const repo of repositories) {
       const now = await preserveGit(repo.primary, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"])
-      if (now !== repo.defaultTarget) {
+      const fastForward =
+        now !== repo.defaultTarget &&
+        repo.defaultTarget !== undefined &&
+        (await safeExec($`git -C ${repo.primary} merge-base --is-ancestor ${repo.defaultTarget} ${now}`)).exitCode === 0
+      if (fastForward) {
+        console.error(
+          `${YELLOW}⚠${RESET} preserve: default target for ${repo.path} moved by fast-forward ${repo.defaultTarget} -> ${now}; judged against ${repo.defaultTarget}`,
+        )
+        targetMoves.push(`${repo.path}:${repo.defaultTarget}->${now}`)
+      } else if (now !== repo.defaultTarget) {
         throw new Error(
           `preserve: default target for ${repo.path} changed from captured ${repo.defaultTarget} to ${now}; no refs written`,
         )
@@ -3203,6 +3216,7 @@ export async function preserveSlotState(
       (rootIndex === undefined ? "" : ` index=${rootIndex}`) +
       (subLog ? ` submodules=${subLog}` : "") +
       (unmergedLog ? ` unmerged=${unmergedLog}` : "") +
+      (targetMoves.length > 0 ? ` target-moved=${targetMoves.join(",")}` : "") +
       ` path=${worktreePath}`,
   )
 

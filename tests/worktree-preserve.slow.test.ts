@@ -566,8 +566,9 @@ process.exit(result.exitCode)
   }, 60_000)
 
   /** @failure 30814: a clean no-op skips caller authority checks or accepts a target changed during selection.
+   * hh #43515 (@cto ba71413e): a fast-forward is now accepted and named, so the change here diverges (no parent).
    * @level l2 @consumer yrd env close through the public Bearly preserve function @testonly none */
-  test("selected clean no-op still calls policy and refuses a changed default target", async () => {
+  test("selected clean no-op still calls policy and refuses a diverged default target", async () => {
     const mainRepo = await buildMain()
     const slot = "wt7"
     const worktreePath = join(sandbox, "main-wt7")
@@ -578,7 +579,7 @@ process.exit(result.exitCode)
       const refsBefore = await $`git -C ${mainRepo} show-ref`.text()
       let called = false
       const newer = (
-        await $`git -C ${mainRepo} -c user.name=t -c user.email=t@t commit-tree HEAD^{tree} -p HEAD -m newer`.text()
+        await $`git -C ${mainRepo} -c user.name=t -c user.email=t@t commit-tree HEAD^{tree} -m diverged`.text()
       ).trim()
       await expect(
         preserveSlotState(worktreePath, slot, mainRepo, {
@@ -2394,6 +2395,67 @@ describe("#42593 remove never writes or pushes refs/archive", () => {
       expect(await allRefs(rootOrigin)).toBe(rootOriginBefore)
     } finally {
       process.chdir(origCwd)
+    }
+  }, 60_000)
+})
+
+describe("preserve's captured default target (hh #43515)", () => {
+  /** @failure hh #43515: shared main's updater fast-forwards refs/remotes/origin/main after every merge, and a preserve
+   * of a Yrd environment (whose store is shared main's) takes minutes, so the captured-target guard refused nearly
+   * every real close ("default target for . changed from captured"). A fast-forward only widens what reads as ahead.
+   * @level l2 @consumer yrd env close --preserve through the public Bearly preserve function @testonly none */
+  test("a target that fast-forwards mid-preserve is accepted and named; a rewind still refuses", async () => {
+    const mainRepo = await buildMain()
+    const slot = "wt43515"
+    const worktreePath = join(sandbox, `main-${slot}`)
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      const head = (await $`git -C ${worktreePath} rev-parse HEAD`.text()).trim()
+      writeFileSync(join(worktreePath, "README.md"), "working\n")
+      const captured = (await $`git -C ${mainRepo} rev-parse refs/remotes/origin/main`.text()).trim()
+      const tree = (await $`git -C ${mainRepo} rev-parse ${`${captured}^{tree}`}`.text()).trim()
+      const moveTo = (parents: string[]) => async () => {
+        const next = (
+          await $`git -C ${mainRepo} commit-tree ${tree} ${parents.flatMap((p) => ["-p", p])} -m moved`.text()
+        ).trim()
+        await $`git -C ${mainRepo} update-ref refs/remotes/origin/main ${next}`.quiet()
+        return next
+      }
+      const select = (move: () => Promise<string>, out: string[]) => async () => {
+        out.push(await move())
+        return new Map([
+          [".", { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: head, expectedRemote: null }],
+        ])
+      }
+
+      // A rewind (here: a commit that does not contain the captured target) still refuses, writing nothing.
+      const rewound: string[] = []
+      const refusal = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: select(moveTo([]), rewound),
+      }).then(
+        () => "no refusal",
+        (error: unknown) => String(error),
+      )
+      expect(refusal).toContain(
+        `preserve: default target for . changed from captured ${captured} to ${rewound[0]}; no refs written`,
+      )
+      await $`git -C ${mainRepo} update-ref refs/remotes/origin/main ${captured}`.quiet()
+
+      const moved: string[] = []
+      const result = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: select(moveTo([captured]), moved),
+      })
+      expect(result).toMatchObject({ preserved: true, ref: `refs/heads/${slot}` })
+      const named = `preserve: default target for . moved by fast-forward ${captured} -> ${moved[0]}; judged against ${captured}`
+      expect(consoleErrorSpy.mock.calls.map((call) => String(call[0]))).toContainEqual(expect.stringContaining(named))
+      const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
+      expect(log).toContain(`target-moved=.:${captured}->${moved[0]}`)
+    } finally {
+      process.chdir(originalCwd)
     }
   }, 60_000)
 })
