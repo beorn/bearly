@@ -35,7 +35,13 @@ import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import * as worktreeMechanics from "git-super/worktree"
 
-import { createWorktree, removeWorktree, resetWorktree, preserveSlotState } from "../tools/worktree.ts"
+import {
+  createWorktree,
+  removeWorktree,
+  resetWorktree,
+  preserveRemoteRef,
+  preserveSlotState,
+} from "../tools/worktree.ts"
 
 let sandbox: string
 let consoleLogSpy: ReturnType<typeof vi.spyOn>
@@ -1978,6 +1984,39 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
+  /** @failure under `yrd env close --preserve` the remote branch readback ran git with the seat's environment, so the
+   * seat's GIT_CONFIG_GLOBAL rewrote the remote to the refused scheme and the preserve died ("remote helper
+   * 'github-refused-use-yrd-or-hallo-app' aborted"), although Yrd's launcher had set the hosted policy
+   * (GIT_SUPER_AUTH_POLICY) that every git-super child honours. Measured hh #43474, dev15-40044, 02:28 PST.
+   * @level l2 @consumer #43474 yrd env close --preserve @testonly none */
+  test("the preserve remote readback honours the hosted auth policy over a seat's refused rewrite (#43474)", async () => {
+    const mainRepo = await buildMain()
+    const origin = join(sandbox, "origin.git")
+    const seatConfig = join(sandbox, "seat-gitconfig")
+    writeFileSync(seatConfig, `[url "github-refused-use-yrd-or-hallo-app://"]\n\tinsteadOf = ${origin}\n`)
+    const tip = (await $`git -C ${mainRepo} rev-parse HEAD`.text()).trim()
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, policy: process.env.GIT_SUPER_AUTH_POLICY }
+    try {
+      process.env.GIT_CONFIG_GLOBAL = seatConfig
+      delete process.env.GIT_SUPER_AUTH_POLICY
+      // Without the policy the seat's refusal applies, as it must for a direct seat run.
+      await expect(preserveRemoteRef(mainRepo, origin, "refs/heads/main")).rejects.toThrow(
+        "github-refused-use-yrd-or-hallo-app",
+      )
+      process.env.GIT_SUPER_AUTH_POLICY = JSON.stringify({
+        version: 1,
+        mode: "refuse",
+        helper: "!f() { printf 'quit=1\\n\\n'; }; f",
+      })
+      expect(await preserveRemoteRef(mainRepo, origin, "refs/heads/main")).toBe(tip)
+    } finally {
+      if (saved.global === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = saved.global
+      if (saved.policy === undefined) delete process.env.GIT_SUPER_AUTH_POLICY
+      else process.env.GIT_SUPER_AUTH_POLICY = saved.policy
+    }
+  }, 60_000)
+
   /** @failure preserve dies on `git cherry` when the target's new commits came in through a blob:none promisor fetch
    * and lazy fetching is off: where both sides touch a path, the patch-id proof must read the target side's blobs, so the slot could be neither
    * preserved nor closed. Measured hh #43341: yrd environment dev15-40044 (missing blob 03b0b105).
@@ -2006,7 +2045,11 @@ process.exit(result.exitCode)
       await $`cd ${mainRepo} && git fetch -q --filter=blob:none origin`.quiet()
       process.env.GIT_NO_LAZY_FETCH = "1"
 
+      const stdout = vi.spyOn(console, "log")
       const result = await preserveSlotState(worktreePath, slot, mainRepo, { quiet: true, includeAhead: true })
+      // #43474: the warning goes to stderr; `preserve --json` owns stdout for its receipt.
+      expect(stdout.mock.calls.flat().join("\n")).not.toContain("promisor")
+      stdout.mockRestore()
 
       expect(result.preserved).toBe(true)
       expect(

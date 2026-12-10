@@ -54,6 +54,7 @@ import { $ } from "bun"
 import { describeModuleStores, worktreeHomeRoot } from "git-super"
 import { materializeSubmodulesFromLocalWorktreeParallel } from "git-super/submodules"
 import { ensureCommitObject } from "git-super/objects"
+import { gitAuthenticationEnvironment } from "git-super/process"
 import { createLocalGitWorktreeStore, type WorktreeAdd } from "git-super/worktree"
 import { superStatus, type ConsultedRepository } from "git-super/status"
 import { remoteContainsCommit, superPush } from "git-super/push"
@@ -2518,8 +2519,15 @@ async function preserveOptionalRef(repo: string, ref: string): Promise<string | 
   throw new Error(`preserve: cannot read ${ref} in ${repo}: ${gitCommandError(result)}`)
 }
 
-async function preserveRemoteRef(repo: string, remote: string, ref: string): Promise<string | null> {
-  const result = await safeExec($`git -C ${repo} ls-remote --exit-code ${remote} ${ref}`)
+/**
+ * Read one branch at the owning remote. hh #43474: the read takes the hosted policy Yrd's launcher sets
+ * (GIT_SUPER_AUTH_POLICY), as every git-super child does, so under `yrd env close --preserve` the seat's refused
+ * GitHub rewrite does not apply. With no policy set the environment is unchanged, and a direct seat run still refuses.
+ */
+export async function preserveRemoteRef(repo: string, remote: string, ref: string): Promise<string | null> {
+  const result = await safeExec(
+    $`git -C ${repo} ls-remote --exit-code ${remote} ${ref}`.env(gitAuthenticationEnvironment(process.env)),
+  )
   if (result.exitCode === 2 && result.stdout === "" && result.stderr === "") return null
   if (result.exitCode !== 0) {
     throw new Error(`preserve: cannot read ${ref} at ${remote} from ${repo}: ${gitCommandError(result)}`)
@@ -2706,8 +2714,9 @@ async function aheadMergedByPatch(repo: string, target: string, head: string): P
   const run = await safeExec($`git -C ${repo} ${["cherry", target, head]}`)
   const missing = /could not fetch ([0-9a-f]{40,64}) from promisor remote/u.exec(run.stderr)?.[1]
   if (run.exitCode !== 0 && missing !== undefined) {
-    warn(
-      `preserve: git cherry ${target} ${head} in ${repo} needs promisor object ${missing}, which was never fetched; ` +
+    // stderr, never stdout: `preserve --json` prints its receipt on stdout, and yrd env close parses it (#43474).
+    console.error(
+      `${YELLOW}⚠${RESET} preserve: git cherry ${target} ${head} in ${repo} needs promisor object ${missing}, which was never fetched; ` +
         `the ahead commits are kept as unmerged rather than proven landed`,
     )
     return false
