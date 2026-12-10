@@ -1603,6 +1603,74 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
+  /** Child fixture for hh #43334: a merge landed on the fetched origin copy, and a Yrd preview ref holding a commit with
+   * the given tree and the landed merge's parents (a different message, so a different sha). */
+  async function previewBesideLandedMerge(child: string, previewTree: string): Promise<{ landed: string; preview: string; ref: string }> {
+    const side = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m side`.text()).trim()
+    const landed = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -p ${side} -m landed`.text()).trim()
+    await $`git -C ${child} update-ref refs/gitomic/fetched/origin/heads/main ${landed}`.quiet()
+    const preview = (await $`git -C ${child} commit-tree ${previewTree} -p HEAD -p ${side} -m preview`.text()).trim()
+    const ref = `refs/yrd/preview/4c98534/feat%2Fx/${preview}`
+    await $`git -C ${child} update-ref ${ref} ${preview}`.quiet()
+    return { landed, preview, ref }
+  }
+
+  /** @failure preserve refuses a storeless child whose only commit no remote reaches is Yrd's own merge preview of a
+   * change that has since landed: same parents and tree as the merge on main, only the timestamp differs. Nothing in it
+   * is unique, and no seat may delete a Yrd ref. Measured hh #43334: /hh/var/wt/dev15-40970 (vendor/terminfo.dev
+   * 19b5acf62a8b, a duplicate of de59eb8a8) could not be removed.
+   * @level l2 @consumer #43334 bun worktree remove @testonly none */
+  test("43334: a storeless child whose only unreached commit is a Yrd preview duplicating a landed merge is skipped, naming the preview", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    const child = join(worktreePath, "vendor/sub")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
+      const childHead = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
+      const tree = (await $`git -C ${child} rev-parse HEAD^{tree}`.text()).trim()
+      const { landed, preview, ref } = await previewBesideLandedMerge(child, tree)
+      const childRefs = await $`git -C ${child} show-ref`.text()
+      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+      mkdirSync(join(mainRepo, "vendor/sub"))
+      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
+      expect(result.preserved).toBe(true)
+      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub", head: childHead })])
+      expect(result.skipped?.[0]?.reason).toContain(ref)
+      expect(result.skipped?.[0]?.reason).toContain(preview.slice(0, 12))
+      expect(result.skipped?.[0]?.reason).toContain(landed.slice(0, 12))
+      expect(await $`git -C ${child} show-ref`.text()).toBe(childRefs)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  /** @failure a Yrd preview whose tree matches no landed merge is a result nobody else holds: preserve must still
+   * refuse it, and name it, rather than skip every refs/yrd/preview/** ref (hh #43334).
+   * @level l2 @consumer #43334 bun worktree remove @testonly none */
+  test("43334: a Yrd preview whose tree differs from every landed merge still refuses, by name", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    const child = join(worktreePath, "vendor/sub")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
+      const emptyTree = (await $`git -C ${child} mktree < /dev/null`.text()).trim()
+      const { ref } = await previewBesideLandedMerge(child, emptyTree)
+      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+      mkdirSync(join(mainRepo, "vendor/sub"))
+      await expect(
+        preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false }),
+      ).rejects.toThrow(ref)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
   // #42593: reset --force recreates (deletes) the tree's own branch, the only place its unsaved work may be kept, so
   // it refuses over that work instead of saving a refs/archive copy. The work stays exactly where it was.
   test("reset --force REFUSES over uncommitted work and keeps the slot, its dirt and its branch (does not discard)", async () => {
