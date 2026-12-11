@@ -46,7 +46,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./cli": "./src/cli.ts",
-    "./env-file": "./src/lib/env-preflight.ts"
+    "./env-file": "./src/lib/env-preflight.ts",
+    "./lib/cost": "./src/lib/cost.ts"
   },
   "publishConfig": {
     "access": "public"
