@@ -2538,7 +2538,10 @@ describe("#44384 detached submodules", () => {
       await $`git init --bare -q ${subOrigin}`.quiet()
       await $`git -C ${primarySub} remote set-url origin ${subOrigin}`.quiet()
       const sub = join(worktreePath, "vendor/sub")
-      await $`git -C ${sub} checkout -q --detach HEAD`.quiet()
+      const pinned = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      // Model a real clone: origin/main is the pin the submodule started from, and the task commit is not on it.
+      await $`git -C ${primarySub} update-ref refs/remotes/origin/main ${pinned}`.quiet()
+      await $`git -C ${sub} checkout -q --detach ${pinned}`.quiet()
       writeFileSync(join(sub, "file.txt"), "detached work\n")
       await $`git -C ${sub} -c user.email=t@t -c user.name=t commit -qam ${"detached work"}`.quiet()
       writeFileSync(join(sub, "dirty.txt"), "dirty bytes\n")
@@ -2585,6 +2588,144 @@ describe("#44384 detached submodules", () => {
       const parents = (await $`git -C ${subOrigin} show -s --format=%P ${saved}`.text()).trim().split(" ")
       expect(parents[0]).toBe(detachedHead)
       expect(await $`git -C ${subOrigin} show ${saved}:dirty.txt`.text()).toBe("dirty bytes\n")
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  test("a clean detached commit only an origin task branch reaches is preserved", async () => {
+    // @cto post-merge LOW on #44384: an origin task branch can be deleted unmerged and pruned, and the detached
+    // commit would go with it. Only the default branch and the git-super pins are surviving refs.
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-task-only"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const subOrigin = join(sandbox, "sub-origin.git")
+    const rootOrigin = join(sandbox, "origin.git")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      await $`git init --bare -q ${subOrigin}`.quiet()
+      await $`git -C ${primarySub} remote set-url origin ${subOrigin}`.quiet()
+      const sub = join(worktreePath, "vendor/sub")
+      await $`git -C ${sub} checkout -q --detach HEAD`.quiet()
+      writeFileSync(join(sub, "file.txt"), "task-only work\n")
+      await $`git -C ${sub} -c user.email=t@t -c user.name=t commit -qam ${"task-only work"}`.quiet()
+      const detachedHead = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      // The task ref needs the object in the primary store; the slot's store is where the commit was made.
+      await $`git -C ${primarySub} fetch -q ${sub} HEAD`.quiet()
+      expect((await $`git -C ${primarySub} rev-parse FETCH_HEAD`.text()).trim()).toBe(detachedHead)
+      const onMain = await $`git -C ${primarySub} merge-base --is-ancestor ${detachedHead} refs/remotes/origin/main`
+        .nothrow()
+        .quiet()
+      expect(onMain.exitCode, "the commit must not be on origin/main").toBe(1)
+      await $`git -C ${primarySub} update-ref refs/remotes/origin/task/parked ${detachedHead}`.quiet()
+      const subBranch = `refs/heads/preserve/${slot}/vendor/sub`
+      const rootBranch = `refs/heads/${await attachedBranch(worktreePath)}`
+      const rootLocal = (await $`git -C ${mainRepo} rev-parse ${rootBranch}`.text()).trim()
+      const rootRemoteRead = await $`git -C ${rootOrigin} rev-parse --verify --quiet ${rootBranch}`.nothrow().quiet()
+      const rootRemote = rootRemoteRead.exitCode === 0 ? rootRemoteRead.stdout.toString().trim() : null
+      const preserved = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: async () =>
+          new Map([
+            [
+              ".",
+              {
+                kind: "branch" as const,
+                ref: rootBranch,
+                remote: rootOrigin,
+                expectedLocal: rootLocal,
+                expectedRemote: rootRemote,
+              },
+            ],
+            [
+              "vendor/sub",
+              {
+                kind: "detached" as const,
+                head: detachedHead,
+                remote: subOrigin,
+                branch: subBranch,
+                expectedRemote: null,
+              },
+            ],
+          ]),
+      })
+      expect(preserved).toMatchObject({
+        preserved: true,
+        submodules: [{ path: "vendor/sub", ref: subBranch, sha: detachedHead }],
+      })
+      expect((await $`git -C ${subOrigin} rev-parse ${subBranch}`.text()).trim()).toBe(detachedHead)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  test("a dirty detached submodule at a reachable commit names the branch that kept its bytes", async () => {
+    // @cto post-merge LOW on #44384: the old print said "no publication needed" while the same run published the
+    // working-tree changes to a preserve branch.
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-dirty-reachable"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const subOrigin = join(sandbox, "sub-origin.git")
+    const rootOrigin = join(sandbox, "origin.git")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      await $`git init --bare -q ${subOrigin}`.quiet()
+      await $`git -C ${primarySub} remote set-url origin ${subOrigin}`.quiet()
+      const sub = join(worktreePath, "vendor/sub")
+      const pinned = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      await $`git -C ${sub} checkout -q --detach ${pinned}`.quiet()
+      writeFileSync(join(sub, "dirty.txt"), "dirty bytes\n")
+      const subBranch = `refs/heads/preserve/${slot}/vendor/sub`
+      const rootBranch = `refs/heads/${await attachedBranch(worktreePath)}`
+      const rootLocal = (await $`git -C ${mainRepo} rev-parse ${rootBranch}`.text()).trim()
+      const rootRemoteRead = await $`git -C ${rootOrigin} rev-parse --verify --quiet ${rootBranch}`.nothrow().quiet()
+      const rootRemote = rootRemoteRead.exitCode === 0 ? rootRemoteRead.stdout.toString().trim() : null
+      const preserved = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: async () =>
+          new Map([
+            [
+              ".",
+              {
+                kind: "branch" as const,
+                ref: rootBranch,
+                remote: rootOrigin,
+                expectedLocal: rootLocal,
+                expectedRemote: rootRemote,
+              },
+            ],
+            [
+              "vendor/sub",
+              {
+                kind: "detached" as const,
+                head: pinned,
+                remote: subOrigin,
+                branch: subBranch,
+                expectedRemote: null,
+              },
+            ],
+          ]),
+      })
+      expect(preserved).toMatchObject({ preserved: true })
+      const saved = (await $`git -C ${subOrigin} rev-parse ${subBranch}`.text()).trim()
+      const lines = consoleErrorSpy.mock.calls.map((call: unknown[]) => call.map(String).join(" "))
+      expect(
+        lines.some(
+          (line: string) =>
+            line.includes(`vendor/sub: detached HEAD ${pinned} is reachable from`) &&
+            line.includes(`preserved to preserve/${slot}/vendor/sub ${saved}`),
+        ),
+        lines.join("\n"),
+      ).toBe(true)
+      expect(lines.some((line: string) => line.includes("vendor/sub") && line.includes("no publication needed"))).toBe(
+        false,
+      )
     } finally {
       process.chdir(originalCwd)
     }

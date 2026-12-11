@@ -2588,8 +2588,20 @@ async function preserveOptionalRef(repo: string, ref: string): Promise<string | 
   throw new Error(`preserve: cannot read ${ref} in ${repo}: ${gitCommandError(result)}`)
 }
 
-/** Named refs in a store that outlives the environment: origin's branches and git-super's pins. */
-const SURVIVING_REF_ROOTS = ["refs/remotes/origin", "refs/git-super/pins"] as const
+/** Named refs in a store that outlive the environment: the branch origin's HEAD tracks and git-super's pins. An
+ * origin task branch is not one: yrd can delete it unmerged, a later prune takes the commit with it, and a detached
+ * submodule's bytes would go too (@cto post-merge LOW on #44384). */
+async function survivingRefRoots(repo: string): Promise<string[]> {
+  const symbolic = await safeExec($`git -C ${repo} symbolic-ref -q refs/remotes/origin/HEAD`)
+  if (symbolic.exitCode > 1) {
+    throw new Error(`preserve: cannot read refs/remotes/origin/HEAD in ${repo}: ${gitCommandError(symbolic)}`)
+  }
+  const defaultBranch = symbolic.exitCode === 0 ? symbolic.stdout.trim() : "refs/remotes/origin/main"
+  if (!defaultBranch.startsWith("refs/remotes/origin/")) {
+    throw new Error(`preserve: refs/remotes/origin/HEAD in ${repo} names ${defaultBranch}, not an origin branch`)
+  }
+  return ["refs/git-super/pins", defaultBranch]
+}
 
 /** The surviving named ref containing `commit`, or null. Object presence alone is not enough: an unreachable
  * object goes at the next gc, so a detached commit is only "present" when a named ref in the primary store reaches it. */
@@ -2598,7 +2610,7 @@ async function survivingRefContaining(repo: string, commit: string): Promise<str
     "for-each-ref",
     `--contains=${commit}`,
     "--format=%(refname)",
-    ...SURVIVING_REF_ROOTS,
+    ...(await survivingRefRoots(repo)),
   ])
   return (
     refs
@@ -3036,11 +3048,20 @@ export async function preserveSlotState(
               reachableFrom: detachedPreserved.get(repo.path) as string,
             })),
         }
-  for (const entry of detachedObservation.detached ?? []) {
-    // stderr: `preserve --json` owns stdout for its receipt, and `remove --admit` prints a listing there.
-    console.error(
-      `${BLUE}→${RESET} ${entry.path}: detached HEAD ${entry.head} is reachable from ${entry.reachableFrom}; no publication needed`,
-    )
+  /** What a reachable detached HEAD's bytes got: a real preserve branch when the tree was dirty, nothing otherwise.
+   * Printed after the writes so a dirty tree never reads "no publication needed" while its changes were published
+   * (@cto post-merge LOW on #44384). stderr: `preserve --json` owns stdout for its receipt, and `remove --admit`
+   * prints a listing there. */
+  const printDetached = (preserved: readonly PreservedSubmodule[] = []): void => {
+    for (const entry of detachedObservation.detached ?? []) {
+      const kept = preserved.find((item) => item.path === entry.path)
+      console.error(
+        `${BLUE}→${RESET} ${entry.path}: detached HEAD ${entry.head} is reachable from ${entry.reachableFrom}; ` +
+          (kept === undefined
+            ? "no publication needed"
+            : `its changes were preserved to ${kept.ref.replace(/^refs\/heads\//u, "")} ${kept.sha}`),
+      )
+    }
   }
   const required = new Set(repositories.filter((repo) => repo.dirty || repo.ahead).map((repo) => repo.path))
   for (const repo of [...repositories].reverse()) {
@@ -3081,7 +3102,10 @@ export async function preserveSlotState(
       }
     }
   }
-  if (!dirty && !ahead) return { ...empty, ...observations, ...skippedObservation, ...detachedObservation }
+  if (!dirty && !ahead) {
+    printDetached()
+    return { ...empty, ...observations, ...skippedObservation, ...detachedObservation }
+  }
   const reason: NonNullable<PreserveResult["reason"]> = dirty && ahead ? "dirty+ahead" : dirty ? "dirty" : "ahead"
   const publishedSnapshots = new Map<string, { store: string; sha: string }>()
   /** The primary-store tip observed for a detached destination's branch, captured with the rest of the batch. */
@@ -3200,6 +3224,7 @@ export async function preserveSlotState(
     )
   }
   if (opts.validateOnly === true && publishedSnapshots.size === 0) {
+    printDetached()
     return { ...empty, checked: true, reason, ...observations, ...skippedObservation, ...detachedObservation }
   }
   const preservedSubs: PreservedSubmodule[] = []
@@ -3240,6 +3265,7 @@ export async function preserveSlotState(
       }
     }
     if (opts.validateOnly === true) {
+      printDetached()
       return { ...empty, checked: true, reason, ...observations, ...skippedObservation, ...detachedObservation }
     }
     for (const { repo, snapshot } of snapshots) {
@@ -3373,6 +3399,7 @@ export async function preserveSlotState(
     )
   }
 
+  printDetached(preservedSubs)
   if (opts.quiet !== true) {
     // Loud (§ Fail Loud) — print the recovery ref to the operator.
     console.log("")
