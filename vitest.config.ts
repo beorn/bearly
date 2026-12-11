@@ -29,5 +29,7 @@ export default defineConfig({
     // whose degraded readdir wedges spawned bun subprocesses (see file header).
     setupFiles: ["tests/setup/tmpdir-redirect.ts", "plugins/llm/tests/setup.ts"],
     server: { deps: { inline: ["zod"] } },
+    // Shared fleet host cap: an uncapped standalone run spawns 31 workers (#44009); CLI --maxWorkers still wins.
+    maxWorkers: 2,
   },
 })
