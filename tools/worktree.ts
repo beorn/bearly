@@ -2253,6 +2253,14 @@ export interface SkippedRepository {
   reason: string
 }
 
+/** A detached submodule whose commit already survives on a named ref in a store that outlives the environment. */
+export interface DetachedObservation {
+  path: string
+  head: string
+  /** The surviving ref that contains `head`, read in the primary store. */
+  reachableFrom: string
+}
+
 export interface PreserveResult {
   preserved: boolean
   ref?: string
@@ -2264,6 +2272,8 @@ export interface PreserveResult {
   notCompared?: RemovalInspection["notCompared"]
   /** Repositories skipped because shared main has no primary store for them and they were clean on their recorded pin (29392). */
   skipped?: SkippedRepository[]
+  /** Detached submodules that needed no publication because a surviving named ref reaches their commit. */
+  detached?: DetachedObservation[]
   /**
    * `validateOnly` passed every check a real preserve runs before its first ref write (33552). Nothing was written;
    * a later real preserve can still fail if state changes in between, so this is a check, never a promise.
@@ -2543,16 +2553,31 @@ export interface PreserveRepository {
   needsPreserve: boolean
 }
 
-export interface PreserveDestination {
-  /** The attached issue branch in this repository, as a full refs/heads name. */
-  ref: string
-  /** The caller's authorized owning push destination. */
-  remote: string
-  /** Captured primary-store branch tip; null means observed absent. */
-  expectedLocal: string | null
-  /** Captured remote branch tip; null means observed absent. */
-  expectedRemote: string | null
-}
+/** Where one store's state is kept. A branch destination is the environment's own issue branch; a detached
+ * destination keeps a detached submodule's snapshot on a real branch and never pairs branch-only fields with it. */
+export type PreserveDestination =
+  | {
+      kind: "branch"
+      /** The attached issue branch in this repository, as a full refs/heads name. */
+      ref: string
+      /** The caller's authorized owning push destination. */
+      remote: string
+      /** Captured primary-store branch tip; null means observed absent. */
+      expectedLocal: string | null
+      /** Captured remote branch tip; null means observed absent. */
+      expectedRemote: string | null
+    }
+  | {
+      kind: "detached"
+      /** The detached HEAD the snapshot is parented at. */
+      head: string
+      /** The caller's authorized owning push destination. */
+      remote: string
+      /** A real branch holding the snapshot; absent when the detached commit already survives. */
+      branch?: string
+      /** Captured remote branch tip; null means observed absent. */
+      expectedRemote: string | null
+    }
 
 const PRESERVE_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 
@@ -2561,6 +2586,26 @@ async function preserveOptionalRef(repo: string, ref: string): Promise<string | 
   if (result.exitCode === 0 && PRESERVE_OID.test(result.stdout.trim())) return result.stdout.trim()
   if (result.exitCode === 1 && result.stdout === "" && result.stderr === "") return null
   throw new Error(`preserve: cannot read ${ref} in ${repo}: ${gitCommandError(result)}`)
+}
+
+/** Named refs in a store that outlives the environment: origin's branches and git-super's pins. */
+const SURVIVING_REF_ROOTS = ["refs/remotes/origin", "refs/git-super/pins"] as const
+
+/** The surviving named ref containing `commit`, or null. Object presence alone is not enough: an unreachable
+ * object goes at the next gc, so a detached commit is only "present" when a named ref in the primary store reaches it. */
+async function survivingRefContaining(repo: string, commit: string): Promise<string | null> {
+  const refs = await preserveGit(repo, [
+    "for-each-ref",
+    `--contains=${commit}`,
+    "--format=%(refname)",
+    ...SURVIVING_REF_ROOTS,
+  ])
+  return (
+    refs
+      .split("\n")
+      .map((ref) => ref.trim())
+      .find((ref) => ref !== "") ?? null
+  )
 }
 
 /**
@@ -2898,6 +2943,7 @@ export async function preserveSlotState(
   const repositories = []
   const skipped: SkippedRepository[] = []
   // GitSuper owns discovery. Complete all reads before creating even the first ref.
+  const detachedPreserved = new Map<string, string>()
   for (const repo of inventory.consultedRepositories) {
     const primary = primaryRepositories.get(repo.path)
     if (primary === undefined) {
@@ -2924,6 +2970,7 @@ export async function preserveSlotState(
     }
     dirty ||= staged.exitCode !== 0
     let ahead = false
+    let detachedReachable: string | null = null
     if (repo.path === ".") {
       if (includeAhead) {
         const count = await preserveGit(repo.root, ["rev-list", "--count", `${defaultTarget ?? "origin/main"}..HEAD`])
@@ -2938,20 +2985,31 @@ export async function preserveSlotState(
       } else if (object.exitCode !== 0) {
         throw new Error(`preserve: cannot read child commit ${head} in ${primary}: ${gitCommandError(object)}`)
       } else {
-        // The selector mode needs proof against the primary checkout's target,
-        // not an arbitrary ref that happens to contain this off-target child.
-        const retainedRefs =
-          opts.selectDestinations === undefined
-            ? await preserveGit(primary, ["for-each-ref", `--contains=${head}`, "--format=%(refname)"])
-            : ""
-        if (retainedRefs.length === 0) {
-          const ancestry = await safeExec(
-            $`git -C ${primary} merge-base --is-ancestor ${head} ${defaultTarget ?? primaryHead}`,
-          )
-          if (ancestry.exitCode !== 0 && ancestry.exitCode !== 1) {
-            throw new Error(`preserve: cannot prove ${head} reachable in ${primary}: ${gitCommandError(ancestry)}`)
+        const attached = await safeExec($`git -C ${repo.root} symbolic-ref -q HEAD`)
+        if (attached.exitCode > 1) {
+          throw new Error(`preserve: cannot read the attached branch of ${repo.root}: ${gitCommandError(attached)}`)
+        }
+        if (attached.exitCode === 1) {
+          // #44384: a detached submodule is the normal state, not a failed read. Its commit is kept only when a
+          // named ref in a surviving store reaches it; object presence alone would be lost at the next gc.
+          detachedReachable = await survivingRefContaining(primary, head)
+          ahead = detachedReachable === null
+        } else {
+          // The selector mode needs proof against the primary checkout's target,
+          // not an arbitrary ref that happens to contain this off-target child.
+          const retainedRefs =
+            opts.selectDestinations === undefined
+              ? await preserveGit(primary, ["for-each-ref", `--contains=${head}`, "--format=%(refname)"])
+              : ""
+          if (retainedRefs.length === 0) {
+            const ancestry = await safeExec(
+              $`git -C ${primary} merge-base --is-ancestor ${head} ${defaultTarget ?? primaryHead}`,
+            )
+            if (ancestry.exitCode !== 0 && ancestry.exitCode !== 1) {
+              throw new Error(`preserve: cannot prove ${head} reachable in ${primary}: ${gitCommandError(ancestry)}`)
+            }
+            ahead = ancestry.exitCode === 1 && !(await aheadMergedByPatch(primary, defaultTarget ?? primaryHead, head))
           }
-          ahead = ancestry.exitCode === 1 && !(await aheadMergedByPatch(primary, defaultTarget ?? primaryHead, head))
         }
       }
     }
@@ -2960,11 +3018,30 @@ export async function preserveSlotState(
         (candidate) =>
           candidate.path !== "." && candidate.path !== repo.path && repo.path.startsWith(candidate.path + "/"),
       )?.path ?? "."
+    if (detachedReachable !== null) detachedPreserved.set(repo.path, detachedReachable)
     repositories.push({ ...repo, primary, head, dirty, ahead, parent, defaultTarget })
   }
   const dirty = repositories.some((repo) => repo.dirty)
   const ahead = repositories.some((repo) => repo.ahead)
   const skippedObservation = skipped.length === 0 ? {} : { skipped }
+  const detachedObservation: { detached?: DetachedObservation[] } =
+    detachedPreserved.size === 0
+      ? {}
+      : {
+          detached: repositories
+            .filter((repo) => detachedPreserved.has(repo.path))
+            .map((repo) => ({
+              path: repo.path,
+              head: repo.head,
+              reachableFrom: detachedPreserved.get(repo.path) as string,
+            })),
+        }
+  for (const entry of detachedObservation.detached ?? []) {
+    // stderr: `preserve --json` owns stdout for its receipt, and `remove --admit` prints a listing there.
+    console.error(
+      `${BLUE}→${RESET} ${entry.path}: detached HEAD ${entry.head} is reachable from ${entry.reachableFrom}; no publication needed`,
+    )
+  }
   const required = new Set(repositories.filter((repo) => repo.dirty || repo.ahead).map((repo) => repo.path))
   for (const repo of [...repositories].reverse()) {
     if (required.has(repo.path) && repo.path !== ".") required.add(repo.parent)
@@ -3004,9 +3081,13 @@ export async function preserveSlotState(
       }
     }
   }
-  if (!dirty && !ahead) return { ...empty, ...observations, ...skippedObservation }
+  if (!dirty && !ahead) return { ...empty, ...observations, ...skippedObservation, ...detachedObservation }
   const reason: NonNullable<PreserveResult["reason"]> = dirty && ahead ? "dirty+ahead" : dirty ? "dirty" : "ahead"
   const publishedSnapshots = new Map<string, { store: string; sha: string }>()
+  /** The primary-store tip observed for a detached destination's branch, captured with the rest of the batch. */
+  const detachedExpectedLocal = new Map<string, string | null>()
+  /** The environment's own store may not carry the preserve branch at all, so its observed tip is captured too. */
+  const detachedExpectedEnvironment = new Map<string, string | null>()
   // Validate the complete batch before creating even one recovery ref. Null is
   // an observed absent ref; a failed read never becomes null.
   if (destinations !== undefined) {
@@ -3014,33 +3095,67 @@ export async function preserveSlotState(
       if (!required.has(repo.path)) continue
       const destination = destinations.get(repo.path)
       if (destination === undefined) throw new Error(`preserve: missing destination for ${repo.path}; no refs written`)
-      if (!destination.ref.startsWith("refs/heads/") || destination.ref === "refs/heads/") {
-        throw new Error(`preserve: invalid branch destination for ${repo.path}: ${destination.ref}`)
+      if (destination.kind === "detached") {
+        if (repo.path === ".") {
+          throw new Error(
+            `preserve: the environment root is detached and holds work; no refs written. Attach it to its issue branch (yrd env bind) and retry`,
+          )
+        }
+        if (destination.head !== repo.head) {
+          throw new Error(
+            `preserve: ${repo.path} is detached at ${repo.head}, expected ${destination.head}; no refs written`,
+          )
+        }
       }
-      await preserveGit(repo.primary, ["check-ref-format", destination.ref])
+      const ref = destination.kind === "branch" ? destination.ref : destination.branch
+      if (ref === undefined) {
+        throw new Error(
+          `preserve: ${repo.path} needs preservation but its detached destination names no branch; no refs written`,
+        )
+      }
+      if (!ref.startsWith("refs/heads/") || ref === "refs/heads/") {
+        throw new Error(`preserve: invalid branch destination for ${repo.path}: ${ref}`)
+      }
+      await preserveGit(repo.primary, ["check-ref-format", ref])
+      const expectedLocal =
+        destination.kind === "branch" ? destination.expectedLocal : await preserveOptionalRef(repo.primary, ref)
       if (
         !destination.remote ||
-        (destination.expectedLocal !== null && !PRESERVE_OID.test(destination.expectedLocal)) ||
+        (expectedLocal !== null && !PRESERVE_OID.test(expectedLocal)) ||
         (destination.expectedRemote !== null && !PRESERVE_OID.test(destination.expectedRemote))
       ) {
         throw new Error(`preserve: invalid deciding destination value for ${repo.path}`)
       }
-      const attached = await preserveGit(repo.root, ["symbolic-ref", "-q", "HEAD"])
-      if (attached !== destination.ref) {
+      if (destination.kind === "branch") {
+        const attached = await preserveGit(repo.root, ["symbolic-ref", "-q", "HEAD"])
+        if (attached !== ref) {
+          throw new Error(`preserve: ${repo.path} is attached to ${attached}, expected ${ref}; no refs written`)
+        }
+      } else {
+        const attached = await safeExec($`git -C ${repo.root} symbolic-ref -q HEAD`)
+        if (attached.exitCode > 1) {
+          throw new Error(
+            `preserve: cannot read the attached branch of ${repo.root}: ${gitCommandError(attached)}; no refs written`,
+          )
+        }
+        if (attached.exitCode === 0) {
+          throw new Error(`preserve: ${repo.path} is no longer detached; no refs written`)
+        }
+      }
+      const local = await preserveOptionalRef(repo.primary, ref)
+      if (local !== expectedLocal) {
         throw new Error(
-          `preserve: ${repo.path} is attached to ${attached}, expected ${destination.ref}; no refs written`,
+          `preserve: local destination ${ref} in ${repo.primary} changed from captured ${expectedLocal} to ${local}; no refs written`,
         )
       }
-      const local = await preserveOptionalRef(repo.primary, destination.ref)
-      if (local !== destination.expectedLocal) {
-        throw new Error(
-          `preserve: local destination ${destination.ref} in ${repo.primary} changed from captured ${destination.expectedLocal} to ${local}; no refs written`,
-        )
+      detachedExpectedLocal.set(repo.path, expectedLocal)
+      if (destination.kind === "detached") {
+        detachedExpectedEnvironment.set(repo.path, await preserveOptionalRef(repo.root, ref))
       }
-      const remote = await preserveRemoteRef(repo.primary, destination.remote, destination.ref)
+      const remote = await preserveRemoteRef(repo.primary, destination.remote, ref)
       if (remote !== destination.expectedRemote) {
         throw new Error(
-          `preserve: remote destination ${destination.ref} at ${destination.remote} changed from captured ${destination.expectedRemote} to ${remote}; no refs written`,
+          `preserve: remote destination ${ref} at ${destination.remote} changed from captured ${destination.expectedRemote} to ${remote}; no refs written`,
         )
       }
       if (remote !== null) {
@@ -3056,18 +3171,18 @@ export async function preserveSlotState(
       }
       for (const [scope, old] of [
         ["remote", destination.expectedRemote],
-        ["primary", destination.expectedLocal],
+        ["primary", expectedLocal],
       ] as const) {
         if (old === null || old === repo.head) continue
         const parents = (await preserveGit(repo.primary, ["show", "-s", "--format=%P", old])).split(" ")
         if (parents[0] === repo.head) {
           const previous = publishedSnapshots.get(repo.path)
           if (previous !== undefined && previous.sha !== old) {
-            throw new Error(`preserve: local and remote destinations for ${destination.ref} hold different snapshots`)
+            throw new Error(`preserve: local and remote destinations for ${ref} hold different snapshots`)
           }
           publishedSnapshots.set(repo.path, { store: repo.primary, sha: old })
         } else {
-          await requirePreserveAncestor(repo.primary, old, repo.head, scope, destination.ref)
+          await requirePreserveAncestor(repo.primary, old, repo.head, scope, ref)
         }
       }
     }
@@ -3085,7 +3200,7 @@ export async function preserveSlotState(
     )
   }
   if (opts.validateOnly === true && publishedSnapshots.size === 0) {
-    return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
+    return { ...empty, checked: true, reason, ...observations, ...skippedObservation, ...detachedObservation }
   }
   const preservedSubs: PreservedSubmodule[] = []
   const overrides = new Map<string, Map<string, string>>()
@@ -3124,11 +3239,14 @@ export async function preserveSlotState(
         overrides.set(repo.parent, parentLinks)
       }
     }
-    if (opts.validateOnly === true) return { ...empty, checked: true, reason, ...observations, ...skippedObservation }
+    if (opts.validateOnly === true) {
+      return { ...empty, checked: true, reason, ...observations, ...skippedObservation, ...detachedObservation }
+    }
     for (const { repo, snapshot } of snapshots) {
       const saved = snapshot.sha
       const destination = destinations?.get(repo.path)
-      const refFull = destination?.ref ?? custody
+      const refFull =
+        destination === undefined ? custody : destination.kind === "branch" ? destination.ref : destination.branch
       if (refFull === undefined) throw new Error("preserve: no custody branch was chosen; no refs written")
       for (const entry of snapshot.unmerged) unmergedPaths.push({ repo: repo.path, ...entry })
       if (destination === undefined) {
@@ -3150,6 +3268,8 @@ export async function preserveSlotState(
           written.push({ repo: repo.primary, ref: refFull, sha: saved })
         }
       } else {
+        const expectedLocal =
+          destination.kind === "branch" ? destination.expectedLocal : (detachedExpectedLocal.get(repo.path) ?? null)
         const primaryStore = await preserveCommonStore(repo.primary)
         const environmentStore = await preserveCommonStore(repo.root)
         if (primaryStore !== environmentStore && !publishedSnapshots.has(repo.path)) {
@@ -3158,7 +3278,7 @@ export async function preserveSlotState(
         await requirePreserveAncestor(repo.primary, repo.head, saved, "environment head", refFull)
         for (const [scope, old] of [
           ["remote", destination.expectedRemote],
-          ["primary", destination.expectedLocal],
+          ["primary", expectedLocal],
         ] as const) {
           if (old !== null) await requirePreserveAncestor(repo.primary, old, saved, scope, refFull)
         }
@@ -3189,14 +3309,15 @@ export async function preserveSlotState(
             `preserve: independent remote readback for ${refFull} at ${destination.remote} found ${readback}, expected ${saved}`,
           )
         }
-        const localUpdates: Array<{ root: string; old: string | null }> = [
-          { root: repo.primary, old: destination.expectedLocal },
-        ]
+        const localUpdates: Array<{ root: string; old: string | null }> = [{ root: repo.primary, old: expectedLocal }]
         if (primaryStore !== environmentStore) {
           if (publishedSnapshots.has(repo.path)) {
             await ensureCommitObject({ repository: repo.root, remote: repo.primary, commit: saved, anchor: false })
           }
-          localUpdates.push({ root: repo.root, old: repo.head })
+          localUpdates.push({
+            root: repo.root,
+            old: destination.kind === "branch" ? repo.head : (detachedExpectedEnvironment.get(repo.path) ?? null),
+          })
         }
         for (const update of localUpdates) {
           const old = update.old ?? "0".repeat(saved.length)
@@ -3306,6 +3427,7 @@ export async function preserveSlotState(
     submodules: preservedSubs,
     ...observations,
     ...skippedObservation,
+    ...detachedObservation,
   }
 }
 
@@ -4735,6 +4857,8 @@ export function preserveReceipt(slot: string, worktreePath: string, preserved: P
     })),
     // 29392: repositories shared main has no primary store for, skipped because they were clean on their recorded pin.
     skipped: (preserved.skipped ?? []).map((entry) => ({ path: entry.path, head: entry.head, reason: entry.reason })),
+    // #44384: detached submodules whose commit a surviving named ref reaches, so no branch was written.
+    ...(preserved.detached === undefined ? {} : { detached: preserved.detached }),
   }
 }
 

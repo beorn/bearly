@@ -174,7 +174,16 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
         selectDestinations: async (repositories) => {
           selected.push(...repositories)
           return new Map([
-            [".", { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: head, expectedRemote: null }],
+            [
+              ".",
+              {
+                kind: "branch" as const,
+                ref: `refs/heads/${slot}`,
+                remote: "origin",
+                expectedLocal: head,
+                expectedRemote: null,
+              },
+            ],
           ])
         },
       })
@@ -214,7 +223,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
           log: existsSync(join(mainRepo, ".git", "worktree-preserve.log")),
         })
       const destination = (ref: string) => async () =>
-        new Map([[".", { ref, remote: "origin", expectedLocal: head, expectedRemote: null }]])
+        new Map([[".", { kind: "branch" as const, ref, remote: "origin", expectedLocal: head, expectedRemote: null }]])
       const before = await state()
       const passing = await preserveSlotState(worktreePath, slot, mainRepo, {
         quiet: true,
@@ -296,11 +305,23 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
             new Map([
               [
                 ".",
-                { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: rootHead, expectedRemote: unrelated },
+                {
+                  kind: "branch",
+                  ref: `refs/heads/${slot}`,
+                  remote: "origin",
+                  expectedLocal: rootHead,
+                  expectedRemote: unrelated,
+                },
               ],
               [
                 "vendor/sub",
-                { ref: "refs/heads/task/issue", remote: "origin", expectedLocal: null, expectedRemote: null },
+                {
+                  kind: "branch",
+                  ref: "refs/heads/task/issue",
+                  remote: "origin",
+                  expectedLocal: null,
+                  expectedRemote: null,
+                },
               ],
             ]),
         }),
@@ -343,10 +364,25 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
             ["vendor/sub", true],
           ])
           return new Map([
-            [".", { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: rootHead, expectedRemote: null }],
+            [
+              ".",
+              {
+                kind: "branch",
+                ref: `refs/heads/${slot}`,
+                remote: "origin",
+                expectedLocal: rootHead,
+                expectedRemote: null,
+              },
+            ],
             [
               "vendor/sub",
-              { ref: "refs/heads/task/issue", remote: "origin", expectedLocal: null, expectedRemote: null },
+              {
+                kind: "branch",
+                ref: "refs/heads/task/issue",
+                remote: "origin",
+                expectedLocal: null,
+                expectedRemote: null,
+              },
             ],
           ])
         },
@@ -403,6 +439,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
               [
                 ".",
                 {
+                  kind: "branch",
                   ref: `refs/heads/${slot}`,
                   remote: "origin",
                   expectedLocal,
@@ -487,6 +524,7 @@ process.exit(result.exitCode)
               [
                 ".",
                 {
+                  kind: "branch",
                   ref: `refs/heads/${slot}`,
                   remote: "origin",
                   expectedLocal: head,
@@ -536,6 +574,7 @@ process.exit(result.exitCode)
               [
                 ".",
                 {
+                  kind: "branch",
                   ref: `refs/heads/${slot}`,
                   remote: "origin",
                   expectedLocal: head,
@@ -580,10 +619,25 @@ process.exit(result.exitCode)
             ["vendor/sub", true],
           ])
           return new Map([
-            [".", { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: rootHead, expectedRemote: null }],
+            [
+              ".",
+              {
+                kind: "branch",
+                ref: `refs/heads/${slot}`,
+                remote: "origin",
+                expectedLocal: rootHead,
+                expectedRemote: null,
+              },
+            ],
             [
               "vendor/sub",
-              { ref: "refs/heads/task/issue", remote: "origin", expectedLocal: null, expectedRemote: null },
+              {
+                kind: "branch",
+                ref: "refs/heads/task/issue",
+                remote: "origin",
+                expectedLocal: null,
+                expectedRemote: null,
+              },
             ],
           ])
         },
@@ -2435,6 +2489,108 @@ describe("#42593 remove never writes or pushes refs/archive", () => {
   }, 60_000)
 })
 
+/**
+ * #44384: a detached submodule HEAD is the normal state, not a failed read. A clean detached commit that a surviving
+ * named ref reaches needs no publication; a dirty or unreachable one keeps its bytes on a real preserve branch.
+ * @failure env close --preserve refuses "custody preflight failed: git symbolic-ref -q HEAD exited 1" @level l2
+ * @consumer yrd env close --preserve through the public Bearly preserve function @testonly none
+ */
+describe("#44384 detached submodules", () => {
+  test("a clean detached submodule reached by a surviving ref closes with no new branch", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-clean"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      const sub = join(worktreePath, "vendor/sub")
+      const pinned = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      await $`git -C ${sub} checkout -q --detach ${pinned}`.quiet()
+      // Object presence alone is not enough: a surviving named ref must reach it.
+      await $`git -C ${primarySub} update-ref refs/remotes/origin/main ${pinned}`.quiet()
+      const before = await allRefs(primarySub)
+      const result = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: async () => new Map(),
+      })
+      expect(result).toMatchObject({ preserved: false, detached: [{ path: "vendor/sub", head: pinned }] })
+      await removeWorktree(slot)
+      expect(existsSync(worktreePath)).toBe(false)
+      expect(await allRefs(primarySub)).toBe(before)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  test("a dirty detached submodule's bytes land on a real preserve branch and the tree closes", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-dirty"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const subOrigin = join(sandbox, "sub-origin.git")
+    const rootOrigin = join(sandbox, "origin.git")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      await $`git init --bare -q ${subOrigin}`.quiet()
+      await $`git -C ${primarySub} remote set-url origin ${subOrigin}`.quiet()
+      const sub = join(worktreePath, "vendor/sub")
+      await $`git -C ${sub} checkout -q --detach HEAD`.quiet()
+      writeFileSync(join(sub, "file.txt"), "detached work\n")
+      await $`git -C ${sub} -c user.email=t@t -c user.name=t commit -qam ${"detached work"}`.quiet()
+      writeFileSync(join(sub, "dirty.txt"), "dirty bytes\n")
+      const detachedHead = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      const subBranch = `refs/heads/preserve/${slot}/vendor/sub`
+      const rootBranch = `refs/heads/${await attachedBranch(worktreePath)}`
+      const rootLocal = (await $`git -C ${mainRepo} rev-parse ${rootBranch}`.text()).trim()
+      const rootRemoteRead = await $`git -C ${rootOrigin} rev-parse --verify --quiet ${rootBranch}`.nothrow().quiet()
+      const rootRemote = rootRemoteRead.exitCode === 0 ? rootRemoteRead.stdout.toString().trim() : null
+      // `yrd env close --preserve` runs the preserve verb with the owning queue's policy, then removes the tree.
+      const preserved = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        selectDestinations: async () =>
+          new Map([
+            [
+              ".",
+              {
+                kind: "branch" as const,
+                ref: rootBranch,
+                remote: rootOrigin,
+                expectedLocal: rootLocal,
+                expectedRemote: rootRemote,
+              },
+            ],
+            [
+              "vendor/sub",
+              {
+                kind: "detached" as const,
+                head: detachedHead,
+                remote: subOrigin,
+                branch: subBranch,
+                expectedRemote: null,
+              },
+            ],
+          ]),
+      })
+      expect(preserved).toMatchObject({
+        preserved: true,
+        submodules: [{ path: "vendor/sub", ref: subBranch }],
+      })
+      await removeWorktree(slot, { force: true })
+      expect(existsSync(worktreePath)).toBe(false)
+      const saved = (await $`git -C ${subOrigin} rev-parse ${subBranch}`.text()).trim()
+      const parents = (await $`git -C ${subOrigin} show -s --format=%P ${saved}`.text()).trim().split(" ")
+      expect(parents[0]).toBe(detachedHead)
+      expect(await $`git -C ${subOrigin} show ${saved}:dirty.txt`.text()).toBe("dirty bytes\n")
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+})
+
 describe("preserve's captured default target (hh #43515)", () => {
   /** @failure hh #43515: shared main's updater fast-forwards refs/remotes/origin/main after every merge, and a preserve
    * of a Yrd environment (whose store is shared main's) takes minutes, so the captured-target guard refused nearly
@@ -2462,7 +2618,16 @@ describe("preserve's captured default target (hh #43515)", () => {
       const select = (move: () => Promise<string>, out: string[]) => async () => {
         out.push(await move())
         return new Map([
-          [".", { ref: `refs/heads/${slot}`, remote: "origin", expectedLocal: head, expectedRemote: null }],
+          [
+            ".",
+            {
+              kind: "branch" as const,
+              ref: `refs/heads/${slot}`,
+              remote: "origin",
+              expectedLocal: head,
+              expectedRemote: null,
+            },
+          ],
         ])
       }
 
