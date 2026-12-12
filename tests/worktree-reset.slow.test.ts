@@ -15,7 +15,17 @@
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest"
 import { $ } from "bun"
-import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, readlinkSync } from "fs"
+import {
+  existsSync,
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  rmSync,
+  mkdirSync,
+  symlinkSync,
+  readlinkSync,
+  renameSync,
+} from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { spawnSync } from "node:child_process"
@@ -65,13 +75,75 @@ afterEach(() => {
 })
 
 describe("worktree reset round-trip", () => {
+  /** @failure a generated file changes into a directory after admission and its notes are removed
+   * @level l2 @consumer #44851 reset and remove @testonly none */
+  test.each(["reset", "remove"] as const)("%s keeps payload substituted after admission", async (verb) => {
+    const mainRepo = join(sandbox, "main")
+    const destination = join(sandbox, "main-wt3")
+    const pointer = join(destination, ".hab-root")
+    const note = join(pointer, "notes.txt")
+    await initRepo(mainRepo)
+    writeFileSync(join(mainRepo, ".gitignore"), ".hab-root\n")
+    await commitAll(mainRepo, "seed")
+    const upstream = join(sandbox, "origin.git")
+    await $`git init --bare -q -b main ${upstream}`.quiet()
+    await $`git -C ${mainRepo} remote add origin ${upstream}`.quiet()
+    await $`git -C ${mainRepo} push -q origin main`.quiet()
+
+    const originalCwd = process.cwd()
+    const failOnExit = vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`worktree command exited ${String(code)}`)
+    })
+    try {
+      process.chdir(mainRepo)
+      const options = {
+        destination,
+        install: false,
+        direnv: false,
+        hooks: false,
+        regenerates: [{ path: ".hab-root", kind: "file" }],
+      } as const
+      await createWorktree("wt3", undefined, options)
+      writeFileSync(pointer, "generated pointer\n")
+      const run = (admitOnly: boolean) =>
+        verb === "reset"
+          ? resetWorktree("wt3", { ...options, force: true, admitOnly })
+          : removeWorktree(destination, { regenerates: options.regenerates, admitOnly })
+      await run(true)
+      const registration = await $`git -C ${mainRepo} worktree list --porcelain`.text()
+
+      // Bearly emits this after its final ignored-content check and before handing the checkout to Git Super.
+      let substituted = false
+      consoleLogSpy.mockImplementation((line: unknown) => {
+        if (!String(line).includes("Removing worktree...")) return
+        renameSync(pointer, join(sandbox, "original-pointer"))
+        mkdirSync(pointer)
+        writeFileSync(note, "authored after admission\n")
+        substituted = true
+      })
+      const outcome = await run(false).catch((error: unknown) => error)
+      expect(substituted).toBe(true)
+      expect(readFileSync(note, "utf8")).toBe("authored after admission\n")
+      expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
+      expect(outcome).toBeInstanceOf(Error)
+      expect(
+        consoleLogSpy.mock.calls.some(([line]: unknown[]) =>
+          String(line).includes('regenerated output ".hab-root" changed kind'),
+        ),
+      ).toBe(true)
+    } finally {
+      failOnExit.mockRestore()
+      process.chdir(originalCwd)
+    }
+  })
+
   /** @failure admission mutates, drops caller outputs, or misses a payload arriving before reset
    * @level l2 @consumer #26139 root admission before Hab retirement @testonly none */
   test("caller-regenerated metadata admits without writes; reset rechecks new payload and remove shares admission", async () => {
     const mainRepo = join(sandbox, "main")
     const destination = join(sandbox, "wt-@dev3")
     await initRepo(mainRepo)
-    writeFileSync(join(mainRepo, ".gitignore"), ".hab-root\npm\nprecious.bin\n")
+    writeFileSync(join(mainRepo, ".gitignore"), ".hab-root\npm\nbuild-info.gen.json\n.cache\nderived\nprecious.bin\n")
     writeFileSync(join(mainRepo, "README.md"), "main\n")
     writeFileSync(join(mainRepo, "package.json"), '{"name":"admit-fixture","version":"1.0.0"}\n')
     await commitAll(mainRepo, "seed")
@@ -88,11 +160,21 @@ describe("worktree reset round-trip", () => {
         install: false,
         direnv: false,
         hooks: false,
-        regenerates: [".hab-root", "pm", "absent"],
-      }
+        regenerates: [
+          { path: ".hab-root", kind: "file" },
+          { path: "pm", kind: "symlink" },
+          { path: "build-info.gen.json", kind: "file" },
+          { path: ".cache/build-id", kind: "file" },
+          { path: "absent", kind: "file" },
+          "derived",
+        ],
+      } as const
       await createWorktree("wt3", undefined, options)
       writeFileSync(join(destination, ".hab-root"), "owned habitat\n")
       symlinkSync(sandbox, join(destination, "pm"))
+      writeFileSync(join(destination, "build-info.gen.json"), "{}\n")
+      mkdirSync(join(destination, "derived"))
+      writeFileSync(join(destination, "derived", "output"), "generated\n")
       const refs = await $`git -C ${mainRepo} show-ref`.text()
       const registration = await $`git -C ${mainRepo} worktree list --porcelain`.text()
       await resetWorktree("wt3", { ...options, admitOnly: true })
@@ -143,6 +225,31 @@ describe("worktree reset round-trip", () => {
       expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
       expect(readFileSync(join(destination, ".hab-root"), "utf8")).toBe("owned habitat\n")
       expect(readlinkSync(join(destination, "pm"))).toBe(sandbox)
+      for (const path of [".hab-root", "pm", "build-info.gen.json"]) {
+        const target = join(destination, path)
+        const original = join(sandbox, `${path}.original`)
+        renameSync(target, original)
+        mkdirSync(target)
+        writeFileSync(join(target, "notes.txt"), "authored payload\n")
+        const refused = cli()
+        expect(refused.status).toBe(2)
+        expect(refused.stderr).toContain(path)
+        await expect(
+          removeWorktree(destination, {
+            force: true,
+            admitOnly: true,
+            regenerates: [...options.regenerates, `./${path}`],
+          }),
+        ).rejects.toThrow(path)
+        expect(readFileSync(join(target, "notes.txt"), "utf8")).toBe("authored payload\n")
+        renameSync(target, join(sandbox, `${path}.payload`))
+        renameSync(original, target)
+      }
+      symlinkSync(sandbox, join(destination, ".cache"))
+      const wrongParent = cli()
+      expect(wrongParent.status).toBe(2)
+      expect(wrongParent.stderr).toContain(".cache/build-id")
+      renameSync(join(destination, ".cache"), join(sandbox, "cache-link"))
       writeFileSync(join(destination, "precious.bin"), "arrived after admission\n")
       const refused = cli()
       expect(refused.status).toBe(2)

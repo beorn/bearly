@@ -2856,7 +2856,7 @@ async function aheadMergedByPatch(repo: string, target: string, head: string): P
 /** The first commit no remote copy or the recorded pin reaches, or "" when none does. `extra` are ref roots already
  * proven to survive removal: the commits they reach are not lost with the slot. */
 async function firstUnreachedCommit(root: string, recorded: string, extra: readonly string[]): Promise<string> {
-  return await preserveGit(root, [
+  return preserveGit(root, [
     "rev-list",
     "-n",
     "1",
@@ -3577,12 +3577,16 @@ async function refuseAheadBranchReset(gitRoot: string, branchName: string, base:
   process.exit(1)
 }
 
+type RegeneratedLeaf = Readonly<{ path: string; kind: "file" | "symlink" }>
+export type RegeneratedOutput = string | RegeneratedLeaf
+type ResolvedRegeneratedOutputs = Readonly<{ recursive: string[]; exact: RegeneratedLeaf[] }>
+
 export interface RemoveOptions {
   excludedSubmodules?: readonly string[]
   /** Run existing removal admission without preservation or teardown. */
   admitOnly?: boolean
   /** Worktree-relative outputs the composing caller's setup recreates. */
-  regenerates?: readonly string[]
+  regenerates?: readonly RegeneratedOutput[]
   deleteBranch?: boolean
   force?: boolean
   /** Fixed preserve ref slug (`wip/<label>`); default `wip/<slot>-preserve-<stamp>`. */
@@ -3693,13 +3697,22 @@ async function removeWorktreeWithAdmission(
 
   if (preserveLabel !== undefined) assertValidPreserveRef(`refs/heads/wip/${preserveLabel}`, gitRoot)
 
+  const regenerated = callerRegeneratedOutputs(worktreePath, options.regenerates)
+  const regeneratedLeaves = [
+    ...regenerated.exact,
+    ...regenerated.recursive.flatMap((output) => {
+      const path = relative(worktreePath, output)
+      const kind = regeneratedPathKind(worktreePath, path)
+      return kind === "file" || kind === "symlink" ? [{ path, kind }] : []
+    }),
+  ]
   // Both direct removal and reset classify before preservation or teardown.
   const inspection = await assertIgnoredContent(
     worktreePath,
     reset?.setup ?? { install: true, direnv: true, hooks: false },
     reset === undefined ? "Remove" : "Reset",
     reset?.base,
-    callerRegeneratedOutputs(worktreePath, options.regenerates),
+    regenerated,
     options.excludedSubmodules,
     admitOnly,
   )
@@ -3841,6 +3854,15 @@ async function removeWorktreeWithAdmission(
     }).remove(worktreePath, {
       operation: `pool worktree remove ${worktreePath}`,
       excludedSubmodules: options.excludedSubmodules,
+      ...(regeneratedLeaves.length === 0
+        ? {}
+        : {
+            checkStagedWorktree: async (stagedPath: string, signal: AbortSignal) => {
+              signal.throwIfAborted()
+              admittedRegeneratedLeaves(stagedPath, regeneratedLeaves, "changed kind during removal")
+              return { ok: true as const }
+            },
+          }),
     })
   } catch (cause) {
     error("Failed to remove worktree")
@@ -3868,7 +3890,7 @@ export interface ResetOptions {
   /** Run every admission check and return before creating, preserving or removing. */
   admitOnly?: boolean
   /** Worktree-relative outputs the composing caller's setup recreates. */
-  regenerates?: readonly string[]
+  regenerates?: readonly RegeneratedOutput[]
   /** Exact absolute source/recreate path supplied by a composing caller; never a move destination. */
   destination?: string
   /**
@@ -3903,13 +3925,36 @@ export interface ResetOptions {
   hooks?: boolean
 }
 
+function isRegeneratedOutput(value: unknown): value is RegeneratedOutput {
+  return (
+    typeof value === "string" ||
+    (value !== null &&
+      typeof value === "object" &&
+      "path" in value &&
+      typeof value.path === "string" &&
+      "kind" in value &&
+      (value.kind === "file" || value.kind === "symlink"))
+  )
+}
+
 /** Validate caller-owned outputs lexically; an external symlink target is never followed. */
-function callerRegeneratedOutputs(worktreePath: string, paths: readonly string[] = []): string[] {
-  if (!Array.isArray(paths)) {
+function callerRegeneratedOutputs(
+  worktreePath: string,
+  outputs: readonly RegeneratedOutput[] = [],
+): ResolvedRegeneratedOutputs {
+  if (!Array.isArray(outputs)) {
     throw new Error(`Invalid regenerated paths for ${worktreePath}: expected an array; no worktree was changed`)
   }
-  return paths.map((path) => {
-    if (typeof path !== "string" || path.length === 0) {
+  const recursive: string[] = []
+  const exact = new Map<string, RegeneratedLeaf["kind"]>()
+  for (const entry of outputs) {
+    if (!isRegeneratedOutput(entry)) {
+      throw new Error(
+        `Invalid regenerated path declaration ${JSON.stringify(entry)} for ${worktreePath}; no worktree was changed`,
+      )
+    }
+    const path = typeof entry === "string" ? entry : entry.path
+    if (path.length === 0 || path.includes("\0")) {
       throw new Error(
         `Invalid regenerated path ${JSON.stringify(path)} for ${worktreePath}: expected a nonempty relative path; no worktree was changed`,
       )
@@ -3921,8 +3966,55 @@ function callerRegeneratedOutputs(worktreePath: string, paths: readonly string[]
         `Invalid regenerated path ${JSON.stringify(path)} for ${worktreePath}: must stay strictly inside the worktree; no worktree was changed`,
       )
     }
-    return output
-  })
+    if (typeof entry === "string") {
+      recursive.push(output)
+    } else {
+      const previous = exact.get(inside)
+      if (previous !== undefined && previous !== entry.kind) {
+        throw new Error(
+          `Conflicting kinds for regenerated path ${JSON.stringify(path)} in ${worktreePath}; no worktree was changed`,
+        )
+      }
+      exact.set(inside, entry.kind)
+    }
+  }
+  return { recursive, exact: [...exact].map(([path, kind]) => ({ path, kind })) }
+}
+
+/** Read the leaf without following a symlink anywhere below the checkout root. */
+function regeneratedPathKind(root: string, path: string): "missing" | "file" | "symlink" | "other" {
+  const parts = path.split(sep)
+  let parent = root
+  for (const part of parts.slice(0, -1)) {
+    parent = join(parent, part)
+    const stat = lstatSync(parent, { throwIfNoEntry: false })
+    if (stat === undefined) return "missing"
+    if (!stat.isDirectory()) return "other"
+  }
+  const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
+  if (stat === undefined) return "missing"
+  if (stat.isFile()) return "file"
+  return stat.isSymbolicLink() ? "symlink" : "other"
+}
+
+function admittedRegeneratedLeaves(root: string, leaves: readonly RegeneratedLeaf[], mismatch: string): Set<string> {
+  const admitted = new Set<string>()
+  for (const { path, kind } of leaves) {
+    let actual: ReturnType<typeof regeneratedPathKind>
+    try {
+      actual = regeneratedPathKind(root, path)
+    } catch (cause) {
+      throw new Error(`cannot inspect regenerated output ${JSON.stringify(path)} in ${root}: ${String(cause)}`, {
+        cause,
+      })
+    }
+    if (actual === "missing") continue
+    if (actual !== kind) {
+      throw new Error(`regenerated output ${JSON.stringify(path)} ${mismatch} (expected ${kind}); worktree kept`)
+    }
+    admitted.add(join(root, path))
+  }
+  return admitted
 }
 
 /** Outputs derived from the checkout's existing setup contract, never its ignore patterns. */
@@ -3968,11 +4060,13 @@ async function assertIgnoredContent(
   worktreePath: string,
   options: WorktreeSetupOptions,
   verb: "Remove" | "Reset",
-  base?: string,
-  regenerates: readonly string[] = [],
+  base: string | undefined,
+  regenerates: ResolvedRegeneratedOutputs,
   excludedSubmodules: readonly string[] = [],
   admitOnly = false,
 ): Promise<RemovalInspection> {
+  const exact = regenerates.exact.map(({ path }) => join(worktreePath, path))
+  const admittedExact = admittedRegeneratedLeaves(worktreePath, regenerates.exact, "has an unexpected kind")
   const inspection = await poolWorktreeMechanics(worktreePath).inspectRemoval(worktreePath, { excludedSubmodules })
   if (admitOnly) {
     // The read-only answer to "what did you classify?": every included component
@@ -4055,19 +4149,29 @@ async function assertIgnoredContent(
     }
   }
   // The composing caller proves these independently of the vendor's setup/base.
-  generated.push(...regenerates)
+  generated.push(...regenerates.recursive)
+  const callerPaths = [...regenerates.recursive, ...exact]
+  const regeneratedPath = (repository: string, path: string, expanded = false): boolean => {
+    const absolute = resolve(repository, path)
+    if (exact.some((output) => absolute === output || absolute.startsWith(output + sep))) {
+      return !path.endsWith("/") && admittedExact.has(absolute)
+    }
+    return expanded
+      ? !path.endsWith("/") && generated.includes(absolute)
+      : generated.some((output) => absolute === output || absolute.startsWith(output + sep))
+  }
   const blocked: string[] = []
   for (const { repository, paths } of ignored) {
     const payload: string[] = []
     for (const path of paths) {
       const absolute = resolve(repository, path)
-      if (generated.some((output) => absolute === output || absolute.startsWith(output + "/"))) continue
-      if (path.endsWith("/") && regenerates.some((output) => output.startsWith(absolute + "/"))) {
+      if (regeneratedPath(repository, path)) continue
+      if (path.endsWith("/") && callerPaths.some((output) => output.startsWith(absolute + sep))) {
         // Git collapses ignored directories. Inspect just this directory and
         // admit only the declared leaves, even if a leaf name is used as a directory.
         const leaves = await ignoredStatusPaths(repository, path)
         if (leaves.length > 0) {
-          payload.push(...leaves.filter((leaf) => leaf.endsWith("/") || !generated.includes(resolve(repository, leaf))))
+          payload.push(...leaves.filter((leaf) => !regeneratedPath(repository, leaf, true)))
           continue
         }
       }
@@ -4581,7 +4685,7 @@ ${BOLD}REMOVE OPTIONS${RESET}
   --admit           Read-only: check target, inputs/label, ignored content and dirt;
                     exit 0 admitted, 2 refused; no preservation or teardown
   --dry-run         Alias of --admit: the same read-only classification, no mutation
-  --regenerates <json>  One JSON array of relative outputs recreated by the caller
+  --regenerates <json>  Caller outputs: relative paths or {path,kind:"file"|"symlink"} for exact leaves
   --delete-branch   Also delete the branch
   -f, --force       Remove despite uncommitted changes — preserves them to wip/… first
 
@@ -4589,7 +4693,7 @@ ${BOLD}RESET OPTIONS${RESET}
   --exclude-submodule <path>  Skip a declared empty component (repeatable)
   --admit                Check admission only: exit 0 admitted, 2 refused; no mutation
   --dry-run              Alias of --admit: the same read-only classification, no mutation
-  --regenerates <json>    One JSON array of relative outputs recreated by the caller
+  --regenerates <json>    Caller outputs: relative paths or {path,kind:"file"|"symlink"} for exact leaves
   -f, --force            Recreate despite dirt/ahead — PRESERVES to wip/… first (never discards)
                          Retains distinct author branches; recuts only the branch recreated
   --save-ahead-as <slug> Name the preserve ref wip/<slug> instead of wip/<slot>-preserve-<stamp>
@@ -4816,13 +4920,16 @@ export function planCliInvocation(argv: string[]): CliPlan {
     }
   }
 
-  let regenerates: string[] | undefined
+  let regenerates: RegeneratedOutput[] | undefined
   const declaration = values.get("--regenerates")
   if (declaration !== undefined) {
     try {
       const parsed: unknown = JSON.parse(declaration)
-      if (!Array.isArray(parsed) || !parsed.every((path) => typeof path === "string")) {
-        return { action: "usage-error", message: "--regenerates requires a JSON array of relative paths" }
+      if (!Array.isArray(parsed) || !parsed.every(isRegeneratedOutput)) {
+        return {
+          action: "usage-error",
+          message: "--regenerates requires a JSON array of relative paths or exact file/symlink entries",
+        }
       }
       regenerates = parsed
     } catch (cause) {
