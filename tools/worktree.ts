@@ -3999,6 +3999,7 @@ function regeneratedPathKind(root: string, path: string): "missing" | "file" | "
 
 function admittedRegeneratedLeaves(root: string, leaves: readonly RegeneratedLeaf[], mismatch: string): Set<string> {
   const admitted = new Set<string>()
+  const refused: string[] = []
   for (const { path, kind } of leaves) {
     let actual: ReturnType<typeof regeneratedPathKind>
     try {
@@ -4010,10 +4011,12 @@ function admittedRegeneratedLeaves(root: string, leaves: readonly RegeneratedLea
     }
     if (actual === "missing") continue
     if (actual !== kind) {
-      throw new Error(`regenerated output ${JSON.stringify(path)} ${mismatch} (expected ${kind}); worktree kept`)
+      refused.push(`regenerated output ${JSON.stringify(path)} ${mismatch} (expected ${kind})`)
+      continue
     }
     admitted.add(join(root, path))
   }
+  if (refused.length > 0) throw new Error(`${refused.join("; ")}; worktree kept`)
   return admitted
 }
 
