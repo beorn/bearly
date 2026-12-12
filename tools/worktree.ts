@@ -47,6 +47,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "fs"
 import { tmpdir } from "node:os"
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from "path"
@@ -2293,18 +2294,33 @@ export function preserveStamp(now: Date = new Date()): string {
 // fails on a machine without a configured git user (fresh clone / CI).
 const PRESERVE_IDENT = ["-c", "user.name=worktree-preserve", "-c", "user.email=preserve@localhost"]
 
-async function resolveGitCommonDir(gitRoot: string): Promise<string> {
-  const r = await safeExec($`cd ${gitRoot} && git rev-parse --git-common-dir`)
-  let d = r.stdout.trim()
-  if (!d) return join(gitRoot, ".git")
-  if (!isAbsolute(d)) d = join(gitRoot, d)
-  return d
+/**
+ * The preserve log's home: `.cache/worktree-preserve.log` in the main worktree of gitRoot's repository (the dev
+ * root, /hh/dev/.cache for shared main), never the git common dir — shared main's .git is read-only to seats
+ * (#44468, 43896 option A). A bare repository has no worktree to hold it and is refused by name.
+ */
+async function preserveLogPath(gitRoot: string): Promise<string> {
+  const r = await safeExec($`git -C ${gitRoot} worktree list --porcelain`)
+  const first = r.stdout.split("\n\n")[0] ?? ""
+  const main = /^worktree (.+)$/m.exec(first)?.[1]
+  if (r.exitCode !== 0 || main === undefined || /^bare$/m.test(first)) {
+    throw new Error(
+      `no main worktree for ${gitRoot} to hold .cache/worktree-preserve.log (git worktree list: exit ${r.exitCode}${r.stderr.trim() ? `, ${r.stderr.trim()}` : ""})`,
+    )
+  }
+  return join(main, ".cache", "worktree-preserve.log")
 }
 
 async function appendPreserveLog(gitRoot: string, line: string): Promise<void> {
   try {
-    const dir = await resolveGitCommonDir(gitRoot)
-    appendFileSync(join(dir, "worktree-preserve.log"), line + "\n")
+    const log = await preserveLogPath(gitRoot)
+    const dir = dirname(log)
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true })
+      // A .cache this log creates ignores itself, so it never dirties a repository that does not ignore .cache.
+      writeFileSync(join(dir, ".gitignore"), "*\n")
+    }
+    appendFileSync(log, line + "\n")
   } catch (e) {
     // Loud, not silent (§ Fail Loud): the ref + commit ARE the durable record;
     // this log is only a convenience index. Surface a broken log, never swallow.
