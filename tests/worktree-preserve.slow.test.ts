@@ -59,6 +59,11 @@ async function commitAll(path: string, message: string): Promise<void> {
   await $`cd ${path} && git add -A && git commit -qm ${message}`.quiet()
 }
 
+/** #44468: the preserve log lives in the main worktree's .cache, never the git common dir (read-only shared main). */
+function preserveLog(mainRepo: string): string {
+  return join(mainRepo, ".cache", "worktree-preserve.log")
+}
+
 /** Build a superproject with a fake origin/main. Returns { mainRepo }. */
 async function buildMain(): Promise<string> {
   const mainRepo = join(sandbox, "main")
@@ -220,7 +225,7 @@ describe("worktree preserve-first (L5): destructive ops never discard", () => {
           main: await $`git -C ${mainRepo} for-each-ref --format=${"%(refname) %(objectname)"}`.text(),
           origin: await $`git -C ${origin} for-each-ref --format=${"%(refname) %(objectname)"}`.text(),
           status: await $`git -C ${worktreePath} status --porcelain --untracked-files=all`.text(),
-          log: existsSync(join(mainRepo, ".git", "worktree-preserve.log")),
+          log: existsSync(preserveLog(mainRepo)),
         })
       const destination = (ref: string) => async () =>
         new Map([[".", { kind: "branch" as const, ref, remote: "origin", expectedLocal: head, expectedRemote: null }]])
@@ -727,7 +732,7 @@ process.exit(result.exitCode)
     await $`git -C ${destination} add dirt.txt`.quiet()
     writeFileSync(join(destination, "dirt.txt"), "the working-tree version\n")
     // A failed log append warns without making the saved branch unusable or corrupting its receipt (#43504).
-    mkdirSync(join(mainRepo, ".git", "worktree-preserve.log"))
+    mkdirSync(preserveLog(mainRepo), { recursive: true })
     const dirty = spawnSync("bun", [cli, "preserve", destination, "--json"], {
       cwd: mainRepo,
       encoding: "utf8",
@@ -1076,8 +1081,7 @@ process.exit(result.exitCode)
         await expectNoArchive(mainRepo, primaryParent, primaryLeaf)
         expect(readFileSync(join(sourceLeaf, "file.txt"), "utf8")).toBe("leaf saved before parent failure\n")
         expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
-        const rootCommon = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
-        const log = readFileSync(join(rootCommon, "worktree-preserve.log"), "utf8")
+        const log = readFileSync(preserveLog(mainRepo), "utf8")
         expect(log).toContain("status=failed")
         expect(log).toContain(`${primaryLeaf}:${branchRef}@${leafTip}`)
         expect(log).toContain("update-ref")
@@ -1174,8 +1178,7 @@ process.exit(result.exitCode)
           )
         }
         expect(loggedBranch(slot)).toBe(true)
-        const common = (await $`git -C ${mainRepo} rev-parse --path-format=absolute --git-common-dir`.text()).trim()
-        const log = readFileSync(join(common, "worktree-preserve.log"), "utf8")
+        const log = readFileSync(preserveLog(mainRepo), "utf8")
         expect(log).toContain(`ref=refs/heads/${slot}`)
         expect(log).toContain(relativeTarget + "@")
         await fx.expectNothingPublished()
@@ -1997,7 +2000,11 @@ process.exit(result.exitCode)
       const parents = (await $`cd ${mainRepo} && git rev-list --parents -n 1 ${ref}`.text()).trim().split(" ")
       expect(parents).toHaveLength(2)
       expect(parents[1]).toBe(tipBefore)
-      const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
+      expect(
+        existsSync(join(mainRepo, ".git", "worktree-preserve.log")),
+        "never written into the git dir (#44468)",
+      ).toBe(false)
+      const log = readFileSync(preserveLog(mainRepo), "utf8")
       const line = log.split("\n").find((entry) => entry.includes(`ref=${ref} `))
       expect(line, log).toBeDefined()
       expect(line).toContain("unmerged=README.md:")
@@ -2796,7 +2803,7 @@ describe("preserve's captured default target (hh #43515)", () => {
       expect(consoleErrorSpy.mock.calls.map((call: unknown[]) => String(call[0]))).toContainEqual(
         expect.stringContaining(named),
       )
-      const log = readFileSync(join(mainRepo, ".git", "worktree-preserve.log"), "utf8")
+      const log = readFileSync(preserveLog(mainRepo), "utf8")
       expect(log).toContain(`target-moved=.:${captured}->${moved[0]}`)
     } finally {
       process.chdir(originalCwd)
