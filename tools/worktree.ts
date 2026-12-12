@@ -3857,10 +3857,10 @@ async function removeWorktreeWithAdmission(
       ...(regeneratedLeaves.length === 0
         ? {}
         : {
-            checkStagedWorktree: async (stagedPath: string, signal: AbortSignal) => {
+            checkStagedWorktree: (stagedPath: string, signal: AbortSignal) => {
               signal.throwIfAborted()
               admittedRegeneratedLeaves(stagedPath, regeneratedLeaves, "changed kind during removal")
-              return { ok: true as const }
+              return Promise.resolve({ ok: true as const })
             },
           }),
     })
