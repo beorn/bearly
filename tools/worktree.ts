@@ -2750,10 +2750,15 @@ const YRD_PREVIEWS = "refs/yrd/preview/"
  * with another timestamp: nothing in it is unique. Any other preview commit is a result nobody else holds. Returns
  * undefined when some unreached commit is outside the previews (the caller's plain refusal stands); otherwise each
  * preview ref named, `landed` as `<ref> (<preview> = <merge>)`, `unique` as `<ref> (<commit>)`.
+ *
+ * hh #39109 (@cto dd7ceb81): `survivingRoots` are the ref roots already proven to survive removal (git-super pins in
+ * the component's shared module store). They are subtracted with the remote copies — the merge-LANDED twin search
+ * below stays limited to REMOTE_COPIES, because a local pin is never evidence that a preview landed.
  */
 async function yrdPreviewsOnly(
   root: string,
   recorded: string,
+  survivingRoots: readonly string[] = [],
 ): Promise<{ landed: string[]; unique: string[] } | undefined> {
   const outside = await preserveGit(root, [
     "rev-list",
@@ -2764,6 +2769,7 @@ async function yrdPreviewsOnly(
     "--not",
     ...REMOTE_COPIES,
     recorded,
+    ...survivingRoots,
   ])
   if (outside !== "") return undefined
   const rows = await preserveGit(root, [
@@ -2774,6 +2780,7 @@ async function yrdPreviewsOnly(
     "--not",
     ...REMOTE_COPIES,
     recorded,
+    ...survivingRoots,
   ])
   if (rows === "") return undefined
   const landed: string[] = []
@@ -2846,6 +2853,80 @@ async function aheadMergedByPatch(repo: string, target: string, head: string): P
   return lines.length > 0 && lines.every((line) => line.startsWith("- "))
 }
 
+/** The first commit no remote copy or the recorded pin reaches, or "" when none does. `extra` are ref roots already
+ * proven to survive removal: the commits they reach are not lost with the slot. */
+async function firstUnreachedCommit(root: string, recorded: string, extra: readonly string[]): Promise<string> {
+  return await preserveGit(root, [
+    "rev-list",
+    "-n",
+    "1",
+    "--all",
+    "--not",
+    "--remotes",
+    "--glob=refs/gitomic/fetched/*",
+    recorded,
+    ...extra,
+  ])
+}
+
+type SurvivingPins = { store: string; roots: string[] } | { missing: string }
+
+/**
+ * hh #39109 (@cto dd7ceb81): the git-super pins a storeless child's commits may be durable through. A pin counts only
+ * when it lives in the component's surviving shared module store — the canonical common directory git pairs with
+ * `repo.path` under the dev root's modules layout — and that store's object directory stands on its own (no alternates
+ * borrowing the slot's store). A pin in the slot's own store dies with the slot, so it proves nothing; the refusal then
+ * names the missing evidence instead of counting it.
+ */
+async function survivingStorePins(repo: { path: string; root: string }, gitRoot: string): Promise<SurvivingPins> {
+  const canonical = join(gitRoot, ".git", "modules", repo.path)
+  let common: string
+  try {
+    common = await preserveCommonStore(repo.root)
+    if (!existsSync(canonical) || common !== realpathSync(canonical)) {
+      return { missing: `its common store ${common} is not the module store ${canonical} that survives the slot` }
+    }
+  } catch (cause) {
+    return {
+      missing: `its common store cannot be read (${cause instanceof Error ? cause.message : String(cause)})`,
+    }
+  }
+  const alternates = join(common, "objects", "info", "alternates")
+  if (existsSync(alternates) && readFileSync(alternates, "utf8").trim() !== "") {
+    return {
+      missing: `its surviving store ${common} borrows objects through ${alternates}, so those objects may die with the slot`,
+    }
+  }
+  const pins = await preserveGit(repo.root, ["for-each-ref", "--format=%(refname)", "refs/git-super/pins/"])
+  if (pins === "") return { missing: `its surviving store ${common} holds no refs/git-super/pins/* ref` }
+  return { store: common, roots: ["--glob=refs/git-super/pins/*"] }
+}
+
+/** The store, pin and tip a skipped storeless child's residual commits are held by, for the receipt. */
+async function pinnedCommitNote(root: string, recorded: string, store: string): Promise<string> {
+  const witness = await preserveGit(root, [
+    "rev-list",
+    "-n",
+    "1",
+    "--glob=refs/git-super/pins/*",
+    "--not",
+    "--remotes",
+    "--glob=refs/gitomic/fetched/*",
+    recorded,
+  ])
+  if (witness === "") return ""
+  const rows = await preserveGit(root, [
+    "for-each-ref",
+    `--contains=${witness}`,
+    "--format=%(refname) %(objectname)",
+    "refs/git-super/pins/",
+  ])
+  const row = rows.split("\n").find((line) => line !== "")
+  return row === undefined
+    ? `; its unreached commits are held by git-super pins in the surviving store ${store}`
+    : `; its local-ref commits are held by ${row} in the surviving store ${store}`
+}
+
 /**
  * 29392: shared main has no primary store for a consulted repository (brain8 left the code repository while the
  * environment's HEAD still pins it). Nothing can be preserved INTO a missing store, so read the repository first:
@@ -2883,34 +2964,35 @@ async function readStorelessRepository(
   // carrying a commit that neither the recorded pin nor a remote reaches is lost even when HEAD is clean on the pin.
   // #42702: gitomic's refs/gitomic/fetched/** is a copy of what a remote advertised, like refs/remotes/** (git-super
   // retention-custody FETCHED_NAMESPACES, @cto 37792), so a commit only it reaches is not lost with the slot.
+  const clean = dirtyLines.length === 0 && head === recorded
+  const residual = clean ? await firstUnreachedCommit(repo.root, recorded, []) : null
+  // #39109: a commit a named git-super pin reaches counts only when that pin sits in the surviving module store.
+  const pins = residual === null || residual === "" ? undefined : await survivingStorePins(repo, gitRoot)
+  const provedRoots = pins !== undefined && "roots" in pins ? pins.roots : []
   const unreached =
-    dirtyLines.length === 0 && head === recorded
-      ? await preserveGit(repo.root, [
-          "rev-list",
-          "-n",
-          "1",
-          "--all",
-          "--not",
-          "--remotes",
-          "--glob=refs/gitomic/fetched/*",
-          recorded,
-        ])
-      : null
+    residual === null || residual === "" || provedRoots.length === 0
+      ? residual
+      : await firstUnreachedCommit(repo.root, recorded, provedRoots)
+  const pinNote = pins !== undefined && "store" in pins ? await pinnedCommitNote(repo.root, recorded, pins.store) : ""
+  const pinGap =
+    unreached !== null && unreached !== "" && pins !== undefined && "missing" in pins
+      ? `; custody through a surviving module store is not proven: ${pins.missing}`
+      : ""
   if (unreached === "") {
     return {
       path: repo.path,
       head,
-      reason: `no primary store at ${storeless}; clean on its recorded pin ${head.slice(0, 12)}, nothing to preserve`,
+      reason: `no primary store at ${storeless}; clean on its recorded pin ${head.slice(0, 12)}, nothing to preserve${pinNote}`,
     }
   }
-  const previews = unreached === null ? undefined : await yrdPreviewsOnly(repo.root, recorded)
+  const previews = unreached === null ? undefined : await yrdPreviewsOnly(repo.root, recorded, provedRoots)
   if (previews !== undefined && previews.unique.length === 0) {
     return {
       path: repo.path,
       head,
       reason:
         `no primary store at ${storeless}; clean on its recorded pin ${head.slice(0, 12)}; its only unreached ` +
-        `commits are Yrd merge previews of merges already landed: ${previews.landed.join(", ")}`,
+        `commits are Yrd merge previews of merges already landed: ${previews.landed.join(", ")}${pinNote}`,
     }
   }
   const holds =
@@ -2919,8 +3001,8 @@ async function readStorelessRepository(
       : head !== recorded
         ? `is at ${head.slice(0, 12)}, off its recorded pin ${recorded.slice(0, 12)}`
         : previews !== undefined
-          ? `holds Yrd merge previews whose tree and parents match no landed merge: ${previews.unique.join(", ")}`
-          : `holds commits on local refs that neither its recorded pin nor a remote copy (refs/remotes/**, refs/gitomic/fetched/**) reaches (${unreached?.slice(0, 12)})`
+          ? `holds Yrd merge previews whose tree and parents match no landed merge: ${previews.unique.join(", ")}${pinGap}`
+          : `holds commits on local refs that neither its recorded pin nor a remote copy (refs/remotes/**, refs/gitomic/fetched/**) reaches (${unreached?.slice(0, 12)})${pinGap}`
   throw new Error(
     `preserve: primary submodule store ${storeless} is not initialized and ${repo.path} ${holds}; no worktree was removed`,
   )

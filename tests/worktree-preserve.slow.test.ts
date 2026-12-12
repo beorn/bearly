@@ -28,7 +28,7 @@
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest"
 import { $ } from "bun"
-import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync } from "fs"
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, realpathSync } from "fs"
 import { join, dirname } from "path"
 import { tmpdir } from "os"
 import { spawnSync } from "node:child_process"
@@ -1769,6 +1769,139 @@ process.exit(result.exitCode)
       await expect(
         preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false }),
       ).rejects.toThrow(ref)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  /** hh #39109: make the slot's child a worktree of shared main's module store — the measured dev15-40970 topology,
+   * where the slot-side gitdir dies with the slot but the common dir (refs, objects, pins) survives. The primary
+   * checkout stays an empty directory, as it does when the component has left the code repository. */
+  async function shareSubmoduleStore(worktreePath: string, mainRepo: string): Promise<string> {
+    const child = join(worktreePath, "vendor/sub")
+    const store = join(mainRepo, ".git/modules/vendor/sub")
+    const head = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
+    rmSync(child, { recursive: true, force: true })
+    rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+    mkdirSync(join(mainRepo, "vendor/sub"))
+    await $`git -C ${store} worktree add --detach ${child} ${head}`.quiet()
+    return child
+  }
+
+  /** @failure preserve refuses a storeless child whose only commit past its recorded pin is durable through a
+   * git-super pin in the surviving shared module store; it must count that pin, and name store, pin and tip
+   * (hh #39109, @cto dd7ceb81).
+   * @level l2 @consumer #39109 bun worktree remove @testonly none */
+  test("39109: a residual commit held by a git-super pin in the surviving module store is skipped, naming store, pin and tip", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
+      const child = await shareSubmoduleStore(worktreePath, mainRepo)
+      const store = realpathSync(join(mainRepo, ".git/modules/vendor/sub"))
+      const carried = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
+      const pin = `refs/git-super/pins/${carried}`
+      await $`git -C ${child} update-ref ${pin} ${carried}`.quiet()
+      // The pin is in the surviving store, not in the slot's own store.
+      expect(await $`git -C ${store} for-each-ref --format=${"%(refname)"} refs/git-super/pins`.text()).toContain(pin)
+      const childRefs = await $`git -C ${child} show-ref`.text()
+      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
+      expect(result.preserved).toBe(true)
+      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub" })])
+      expect(result.skipped?.[0]?.reason).toContain("no primary store")
+      expect(result.skipped?.[0]?.reason).toContain(store)
+      expect(result.skipped?.[0]?.reason).toContain(pin)
+      expect(result.skipped?.[0]?.reason).toContain(carried.slice(0, 12))
+      expect(await $`git -C ${child} show-ref`.text()).toBe(childRefs)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  /** @failure a pin in the slot's own store dies with the slot: counting it would drop the only copy. Preserve must keep
+   * the refusal and name the missing evidence (hh #39109, @cto dd7ceb81).
+   * @level l2 @consumer #39109 bun worktree remove @testonly none */
+  test("39109: a git-super pin in the slot's own store still refuses, naming why it proves nothing", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    const child = join(worktreePath, "vendor/sub")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      const carried = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
+      await $`git -C ${child} update-ref refs/git-super/pins/${carried} ${carried}`.quiet()
+      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+      mkdirSync(join(mainRepo, "vendor/sub"))
+      const attempt = preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true })
+      await expect(attempt).rejects.toThrow("vendor/sub")
+      await expect(attempt).rejects.toThrow(carried.slice(0, 12))
+      await expect(attempt).rejects.toThrow("custody through a surviving module store is not proven")
+      await expect(attempt).rejects.toThrow("is not the module store")
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  /** @failure a shared pin does not cover an independent unreached ref: preserve must still refuse and name the
+   * uncovered commit (hh #39109, @cto dd7ceb81).
+   * @level l2 @consumer #39109 bun worktree remove @testonly none */
+  test("39109: a shared pin does not cover an independent local ref — refusal names the uncovered commit", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      const child = await shareSubmoduleStore(worktreePath, mainRepo)
+      const pinned = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
+      await $`git -C ${child} update-ref refs/git-super/pins/${pinned} ${pinned}`.quiet()
+      const independent = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m independent`.text()).trim()
+      await $`git -C ${child} update-ref refs/heads/carried ${independent}`.quiet()
+      // A still-declared submodule's empty primary checkout is judged by the primary-inventory guard first: it counts
+      // the pin as survival and names the independent commit as outside remotes and pins. Nothing is dropped, and the
+      // storeless predicate's own "local refs" refusal is the dying-store control above.
+      const attempt = preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true })
+      await expect(attempt).rejects.toThrow("vendor/sub")
+      await expect(attempt).rejects.toThrow(
+        "holds 1 commit(s) outside its remote default branch, archive refs, available tags and matching GitSuper pins",
+      )
+      await expect(attempt).rejects.toThrow("re-attach it")
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  /** @failure proven shared roots must apply to yrdPreviewsOnly's residual sets too: a pin-covered commit beside a Yrd
+   * preview of a landed merge still closes, naming both (hh #39109, @cto dd7ceb81).
+   * @level l2 @consumer #39109 bun worktree remove @testonly none */
+  test("39109: a shared pin beside a landed Yrd preview is skipped, naming the preview, the store, the pin and tip", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const originalCwd = process.cwd()
+    const worktreePath = join(sandbox, "main-wt5")
+    try {
+      process.chdir(mainRepo)
+      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
+      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
+      const child = await shareSubmoduleStore(worktreePath, mainRepo)
+      const store = realpathSync(join(mainRepo, ".git/modules/vendor/sub"))
+      const pinned = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
+      const pin = `refs/git-super/pins/${pinned}`
+      await $`git -C ${child} update-ref ${pin} ${pinned}`.quiet()
+      const tree = (await $`git -C ${child} rev-parse HEAD^{tree}`.text()).trim()
+      const { landed, preview, ref } = await previewBesideLandedMerge(child, tree)
+      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
+      expect(result.preserved).toBe(true)
+      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub" })])
+      expect(result.skipped?.[0]?.reason).toContain(ref)
+      expect(result.skipped?.[0]?.reason).toContain(preview.slice(0, 12))
+      expect(result.skipped?.[0]?.reason).toContain(landed.slice(0, 12))
+      expect(result.skipped?.[0]?.reason).toContain(store)
+      expect(result.skipped?.[0]?.reason).toContain(pin)
+      expect(result.skipped?.[0]?.reason).toContain(pinned.slice(0, 12))
     } finally {
       process.chdir(originalCwd)
     }
