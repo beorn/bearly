@@ -33,6 +33,7 @@ import { join, dirname } from "path"
 import { tmpdir } from "os"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import { safeRemoveSync } from "removely"
 import * as worktreeMechanics from "git-super/worktree"
 
 import {
@@ -1781,8 +1782,8 @@ process.exit(result.exitCode)
     const child = join(worktreePath, "vendor/sub")
     const store = join(mainRepo, ".git/modules/vendor/sub")
     const head = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
-    rmSync(child, { recursive: true, force: true })
-    rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+    safeRemoveSync(child, { within: sandbox, allowMissing: true })
+    safeRemoveSync(join(mainRepo, "vendor/sub"), { within: sandbox, allowMissing: true })
     mkdirSync(join(mainRepo, "vendor/sub"))
     await $`git -C ${store} worktree add --detach ${child} ${head}`.quiet()
     return child
@@ -1834,7 +1835,7 @@ process.exit(result.exitCode)
       await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
       const carried = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
       await $`git -C ${child} update-ref refs/git-super/pins/${carried} ${carried}`.quiet()
-      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
+      safeRemoveSync(join(mainRepo, "vendor/sub"), { within: sandbox, allowMissing: true })
       mkdirSync(join(mainRepo, "vendor/sub"))
       const attempt = preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true })
       await expect(attempt).rejects.toThrow("vendor/sub")
