@@ -3950,9 +3950,12 @@ function generatedWorktreeOutputs(
 }
 
 async function ignoredStatusPaths(repository: string, directory?: string): Promise<string[]> {
-  const scope = directory === undefined ? [] : ["--untracked-files=all", "--", `:(top,literal)${directory}`]
+  // The outer inventory must see ignored paths even when the user's status
+  // hides untracked files. Expand ignored subtrees only when scoped to one.
+  const untracked = directory === undefined ? "normal" : "all"
+  const scope = directory === undefined ? [] : ["--", `:(top,literal)${directory}`]
   const status =
-    await $`git -C ${repository} --no-optional-locks -c status.renames=false status --ignored --porcelain=v1 -z --ignore-submodules=all ${scope}`.quiet()
+    await $`git -C ${repository} --no-optional-locks -c status.renames=false status --ignored --porcelain=v1 -z --ignore-submodules=all --untracked-files=${untracked} ${scope}`.quiet()
   return status.stdout
     .toString()
     .split("\0")
