@@ -2871,6 +2871,97 @@ describe("#44384 detached submodules", () => {
       process.chdir(originalCwd)
     }
   }, 60_000)
+
+  test("#44942: a clean detached submodule reached by gitomic fetched main closes with no branch written (while gitomic task refs still preserve)", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-gitomic-main"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      const sub = join(worktreePath, "vendor/sub")
+      const pinned = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      // Keep origin/main stale at the initial pin, and commit a newer commit that only gitomic fetched refs reach.
+      await $`git -C ${primarySub} update-ref refs/remotes/origin/main ${pinned}`.quiet()
+      await $`git -C ${sub} checkout -q --detach ${pinned}`.quiet()
+      writeFileSync(join(sub, "file.txt"), "gitomic-fetched\n")
+      await $`git -C ${sub} -c user.email=t@t -c user.name=t commit -qam ${"gitomic-fetched"}`.quiet()
+      const newer = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      await commitAll(worktreePath, "advance sub gitlink")
+      await $`git -C ${primarySub} fetch -q ${sub} HEAD`.quiet()
+      // 1. A gitomic-fetched task branch is NOT a surviving default branch: preserve still needs it.
+      await $`git -C ${primarySub} update-ref refs/gitomic/fetched/url-test/heads/task/parked ${newer}`.quiet()
+      const taskCheck = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        includeAhead: false,
+        validateOnly: true,
+      })
+      expect(taskCheck).toMatchObject({ checked: true, reason: "ahead" })
+      // 2. Once gitomic's fetched default branch (heads/main) reaches it, no preserve branch is written.
+      await $`git -C ${primarySub} update-ref refs/gitomic/fetched/url-test/heads/main ${newer}`.quiet()
+      const before = await allRefs(primarySub)
+      const mainResult = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        includeAhead: false,
+      })
+      expect(mainResult).toMatchObject({
+        preserved: false,
+        detached: [
+          {
+            path: "vendor/sub",
+            head: newer,
+            reachableFrom: "refs/gitomic/fetched/url-test/heads/main",
+          },
+        ],
+      })
+      await removeWorktree(slot)
+      expect(existsSync(worktreePath)).toBe(false)
+      expect(await allRefs(primarySub)).toBe(before)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
+
+  test("#44942: a clean detached submodule at the primary superproject origin/main gitlink rooted by primary HEAD closes with no branch written", async () => {
+    const mainRepo = await buildSubmoduleMain()
+    const slot = "detached-parent-gitlink"
+    const worktreePath = join(dirname(mainRepo), `main-${slot}`)
+    const primarySub = join(mainRepo, "vendor/sub")
+    const originalCwd = process.cwd()
+    try {
+      process.chdir(mainRepo)
+      await createWorktree(slot, undefined, { install: false, direnv: false, hooks: false })
+      const sub = join(worktreePath, "vendor/sub")
+      const pinned = (await $`git -C ${sub} rev-parse HEAD`.text()).trim()
+      await $`git -C ${sub} checkout -q --detach ${pinned}`.quiet()
+      // Simulate shared-main where submodule origin/main, git-super pins, and gitomic fetched main are absent/stale,
+      // while mainRepo's refs/remotes/origin/main pins vendor/sub at `pinned` and primarySub's HEAD is `pinned`.
+      await $`git -C ${primarySub} update-ref -d refs/remotes/origin/main`.nothrow().quiet()
+      await $`git -C ${primarySub} symbolic-ref -d refs/remotes/origin/HEAD`.nothrow().quiet()
+      const before = await allRefs(primarySub)
+      const result = await preserveSlotState(worktreePath, slot, mainRepo, {
+        quiet: true,
+        includeAhead: false,
+      })
+      expect(result).toMatchObject({
+        preserved: false,
+        detached: [
+          {
+            path: "vendor/sub",
+            head: pinned,
+            reachableFrom: "refs/remotes/origin/main:vendor/sub (primary HEAD)",
+          },
+        ],
+      })
+      await removeWorktree(slot)
+      expect(existsSync(worktreePath)).toBe(false)
+      expect(await allRefs(primarySub)).toBe(before)
+    } finally {
+      process.chdir(originalCwd)
+    }
+  }, 60_000)
 })
 
 describe("preserve's captured default target (hh #43515)", () => {

@@ -2604,10 +2604,8 @@ async function preserveOptionalRef(repo: string, ref: string): Promise<string | 
   throw new Error(`preserve: cannot read ${ref} in ${repo}: ${gitCommandError(result)}`)
 }
 
-/** Named refs in a store that outlive the environment: the branch origin's HEAD tracks and git-super's pins. An
- * origin task branch is not one: yrd can delete it unmerged, a later prune takes the commit with it, and a detached
- * submodule's bytes would go too (@cto post-merge LOW on #44384). */
-async function survivingRefRoots(repo: string): Promise<string[]> {
+/** The branch origin's HEAD tracks in `repo` (defaulting to refs/remotes/origin/main when origin/HEAD is unset). */
+async function survivingDefaultBranch(repo: string): Promise<string> {
   const symbolic = await safeExec($`git -C ${repo} symbolic-ref -q refs/remotes/origin/HEAD`)
   if (symbolic.exitCode > 1) {
     throw new Error(`preserve: cannot read refs/remotes/origin/HEAD in ${repo}: ${gitCommandError(symbolic)}`)
@@ -2616,7 +2614,17 @@ async function survivingRefRoots(repo: string): Promise<string[]> {
   if (!defaultBranch.startsWith("refs/remotes/origin/")) {
     throw new Error(`preserve: refs/remotes/origin/HEAD in ${repo} names ${defaultBranch}, not an origin branch`)
   }
-  return ["refs/git-super/pins", defaultBranch]
+  return defaultBranch
+}
+
+/** Named refs in a store that outlive the environment: the branch origin's HEAD tracks (both origin's tracking ref
+ * and gitomic's fetched remote-head copy of that same default branch, #44942) and git-super's pins. An origin task
+ * branch is not one: yrd can delete it unmerged, a later prune takes the commit with it, and a detached submodule's
+ * bytes would go too (@cto post-merge LOW on #44384). */
+async function survivingRefRoots(repo: string): Promise<string[]> {
+  const defaultBranch = await survivingDefaultBranch(repo)
+  const branchName = defaultBranch.slice("refs/remotes/origin/".length)
+  return ["refs/git-super/pins", defaultBranch, `refs/gitomic/fetched/*/heads/${branchName}`]
 }
 
 /** The surviving named ref containing `commit`, or null. Object presence alone is not enough: an unreachable
@@ -2634,6 +2642,53 @@ async function survivingRefContaining(repo: string, commit: string): Promise<str
       .map((ref) => ref.trim())
       .find((ref) => ref !== "") ?? null
   )
+}
+
+/**
+ * #44942: shared-main updaters advance a superproject checkout to origin/main and check out each submodule's gitlink
+ * commit detached without always advancing the submodule's refs/remotes/origin/main or writing refs/git-super/pins.
+ * A detached submodule commit is surviving when it is BOTH an ancestor of the gitlink recorded by the primary parent's
+ * surviving default branch (so it is landed, never an ephemeral task branch) AND an ancestor of the primary submodule's
+ * HEAD (so the primary store's HEAD GC-roots it).
+ */
+async function survivingParentGitlink(
+  primary: string,
+  head: string,
+  primaryHead: string,
+  parentPrimary: string,
+  parentTree: { commit: string; label: string },
+  relPath: string,
+): Promise<{ recordedPin: string | null; reachable: string | null }> {
+  const spec = `${parentTree.commit}:${relPath}`
+  const pinResult = await safeExec($`git -C ${parentPrimary} rev-parse --verify --quiet ${spec}`)
+  if (pinResult.exitCode === 1 && pinResult.stdout === "" && pinResult.stderr === "") {
+    return { recordedPin: null, reachable: null }
+  }
+  if (pinResult.exitCode !== 0) {
+    throw new Error(`preserve: cannot read gitlink ${spec} in ${parentPrimary}: ${gitCommandError(pinResult)}`)
+  }
+  const recordedPin = pinResult.stdout.trim()
+  if (!PRESERVE_OID.test(recordedPin)) return { recordedPin: null, reachable: null }
+  if ((await preserveOptionalRef(primary, recordedPin)) === null) {
+    return { recordedPin: null, reachable: null }
+  }
+  const inPin = await safeExec($`git -C ${primary} merge-base --is-ancestor ${head} ${recordedPin}`)
+  if (inPin.exitCode !== 0 && inPin.exitCode !== 1) {
+    throw new Error(
+      `preserve: cannot prove ${head} ancestry to ${recordedPin} in ${primary}: ${gitCommandError(inPin)}`,
+    )
+  }
+  if (inPin.exitCode === 1) return { recordedPin, reachable: null }
+  const inPrimaryHead = await safeExec($`git -C ${primary} merge-base --is-ancestor ${head} ${primaryHead}`)
+  if (inPrimaryHead.exitCode !== 0 && inPrimaryHead.exitCode !== 1) {
+    throw new Error(
+      `preserve: cannot prove ${head} ancestry to primary HEAD ${primaryHead} in ${primary}: ${gitCommandError(inPrimaryHead)}`,
+    )
+  }
+  return {
+    recordedPin,
+    reachable: inPrimaryHead.exitCode === 0 ? `${parentTree.label}:${relPath} (primary HEAD)` : null,
+  }
 }
 
 /**
@@ -3054,14 +3109,27 @@ export async function preserveSlotState(
   const skipped: SkippedRepository[] = []
   // GitSuper owns discovery. Complete all reads before creating even the first ref.
   const detachedPreserved = new Map<string, string>()
+  const primaryDefaultTree = new Map<string, { commit: string; label: string }>()
   for (const repo of inventory.consultedRepositories) {
     const primary = primaryRepositories.get(repo.path)
     if (primary === undefined) {
       skipped.push(await readStorelessRepository(repo, inventory.consultedRepositories, gitRoot))
       continue
     }
+    const parent =
+      inventory.consultedRepositories.findLast(
+        (candidate) =>
+          candidate.path !== "." && candidate.path !== repo.path && repo.path.startsWith(candidate.path + "/"),
+      )?.path ?? "."
     const head = await preserveGit(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"])
     const primaryHead = await preserveGit(primary, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if (repo.path === ".") {
+      const rootDefaultBranch = await survivingDefaultBranch(primary)
+      const rootDefaultCommit = await preserveOptionalRef(primary, rootDefaultBranch)
+      if (rootDefaultCommit !== null) {
+        primaryDefaultTree.set(".", { commit: rootDefaultCommit, label: rootDefaultBranch })
+      }
+    }
     // The selector's caller verifies this captured target against its authoritative remote.
     const defaultTarget =
       opts.selectDestinations === undefined
@@ -3088,6 +3156,9 @@ export async function preserveSlotState(
         ahead = Number(count) > 0 && !(await aheadMergedByPatch(repo.root, defaultTarget ?? "origin/main", "HEAD"))
       }
     } else {
+      const relPath = parent === "." ? repo.path : repo.path.slice(parent.length + 1)
+      const parentTree = primaryDefaultTree.get(parent)
+      const parentPrimary = primaryRepositories.get(parent)
       const object = await safeExec($`git -C ${primary} rev-parse --verify --quiet ${head + "^{commit}"}`)
       if (object.exitCode === 1 && object.stdout === "" && object.stderr === "") {
         // This is explicit object absence, not a failed reachability read.
@@ -3095,14 +3166,25 @@ export async function preserveSlotState(
       } else if (object.exitCode !== 0) {
         throw new Error(`preserve: cannot read child commit ${head} in ${primary}: ${gitCommandError(object)}`)
       } else {
+        const parentGitlink =
+          parentTree !== undefined && parentPrimary !== undefined
+            ? await survivingParentGitlink(primary, head, primaryHead, parentPrimary, parentTree, relPath)
+            : { recordedPin: null, reachable: null }
+        if (parentGitlink.recordedPin !== null && parentTree !== undefined) {
+          primaryDefaultTree.set(repo.path, {
+            commit: parentGitlink.recordedPin,
+            label: `${parentTree.label}:${relPath}`,
+          })
+        }
         const attached = await safeExec($`git -C ${repo.root} symbolic-ref -q HEAD`)
         if (attached.exitCode > 1) {
           throw new Error(`preserve: cannot read the attached branch of ${repo.root}: ${gitCommandError(attached)}`)
         }
         if (attached.exitCode === 1) {
           // #44384: a detached submodule is the normal state, not a failed read. Its commit is kept only when a
-          // named ref in a surviving store reaches it; object presence alone would be lost at the next gc.
-          detachedReachable = await survivingRefContaining(primary, head)
+          // named ref in a surviving store (or the superproject's surviving default-branch gitlink rooted by primary
+          // HEAD, #44942) reaches it; object presence alone would be lost at the next gc.
+          detachedReachable = (await survivingRefContaining(primary, head)) ?? parentGitlink.reachable
           ahead = detachedReachable === null
         } else {
           // The selector mode needs proof against the primary checkout's target,
@@ -3123,11 +3205,6 @@ export async function preserveSlotState(
         }
       }
     }
-    const parent =
-      inventory.consultedRepositories.findLast(
-        (candidate) =>
-          candidate.path !== "." && candidate.path !== repo.path && repo.path.startsWith(candidate.path + "/"),
-      )?.path ?? "."
     if (detachedReachable !== null) detachedPreserved.set(repo.path, detachedReachable)
     repositories.push({ ...repo, primary, head, dirty, ahead, parent, defaultTarget })
   }
