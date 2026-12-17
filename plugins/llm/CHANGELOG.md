@@ -60,6 +60,13 @@
   update-pricing` first to populate" and exited 0, which told /sop a run passed
   while the pricing task in the same run had just written the artifact
   (#45951).
+- Cheap slots stop naming retired OpenAI and Gemini ids (#45953). The judge
+  default, the quick tier, the discovery classifier and the consensus synthesis
+  pick now point at `CHEAP_OPENAI_MODEL` — gpt-5.4 today, because gpt-5-mini and
+  gpt-5-nano were shut 2026-12-11 and the registry has no verified id for their
+  intended replacement, GPT-6.1 Terra; `gemini-2.5-pro` gives way to
+  `CURRENT_GEMINI_PRO` (gemini-3-pro-preview) in the default, opinion, debate and
+  challenger pools.
 
 ## 0.10.0 (2026-04-28)
 

@@ -32,7 +32,7 @@ import { z } from "zod"
 import { aggregateCosts, averageCost, deserializeCost, serializeCost, type CostFields } from "./cost"
 import { formatCostColumns } from "./format"
 import { resolveResponseCost } from "./pricing"
-import { getModel, getEndpoint, type Model, type ModelResponse } from "./types"
+import { getModel, getEndpoint, type Model, type ModelResponse, CHEAP_OPENAI_MODEL, CURRENT_GEMINI_PRO } from "./types"
 import { isProviderRoutable } from "./providers"
 import { createLogger } from "loggily"
 
@@ -137,7 +137,7 @@ export const DualProConfigInputSchema = z.object({
   challengerStrategy: ChallengerStrategySchema.optional(),
 
   // --- shared (both shapes) ---
-  judge: z.string().default("gpt-5-mini"),
+  judge: z.string().default(CHEAP_OPENAI_MODEL),
   rubric: RubricSchema.default("default"),
   scoreWeights: ScoreWeightsSchema.default({
     score: 1.0,
@@ -213,7 +213,7 @@ export function normalizeConfig(raw: DualProConfigInput): DualProConfig {
     mainstays = ["gpt-5.4-pro", "moonshotai/kimi-k2.6"]
   }
   const splitTestPool = raw.splitTestPool ??
-    raw.challengerPool ?? ["gemini-2.5-pro", "grok-4-1-fast-reasoning", "claude-opus-4-6"]
+    raw.challengerPool ?? [CURRENT_GEMINI_PRO, "grok-4-1-fast-reasoning", "claude-opus-4-6"]
   const splitTestSlots = raw.splitTestSlots ?? 2
   const splitTestStrategy = raw.splitTestStrategy ?? raw.challengerStrategy ?? "round-robin-after-10-calls"
   return {

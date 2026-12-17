@@ -1703,8 +1703,22 @@ export function requiresConfirmation(model: Model | SkuConfig, threshold = 0.1):
 // Best-models curation per mode
 // ============================================================================
 
+/**
+ * The cheap OpenAI tier every cheap slot points at (#45953).
+ *
+ * gpt-5-mini and gpt-5-nano were shut down 2026-12-11 (market report
+ * 2026-12-17), so slots still naming them asked a retired id. gpt-5.4 is the
+ * cheapest general OpenAI id this registry carries today; GPT-6.1 Terra
+ * ($1/$5) is the intended replacement for the cheap slot once its API id is
+ * verified against OpenAI's model list — this registry has no verified id for it.
+ */
+export const CHEAP_OPENAI_MODEL = "gpt-5.4"
+
+/** The current Gemini Pro id; gemini-2.5-pro was deprecated and rerouted 2026-12-01 (#45953). */
+export const CURRENT_GEMINI_PRO = "gemini-3-pro-preview"
+
 export const BEST_MODELS = {
-  default: ["gpt-5.4", "gemini-2.5-pro", "claude-sonnet-4-6", "grok-4-1-fast-reasoning"],
+  default: ["gpt-5.4", CURRENT_GEMINI_PRO, "claude-sonnet-4-6", "grok-4-1-fast-reasoning"],
   // Curated Deep order shared by CLI and library; native routes remain explicit fallbacks.
   deep: [
     "perplexity/sonar-deep-research",
@@ -1713,9 +1727,9 @@ export const BEST_MODELS = {
     "deep-research-pro-preview-12-2025",
     "sonar-deep-research",
   ],
-  opinion: ["gemini-2.5-pro", "gpt-5.4", "grok-4-1-fast-reasoning"],
-  debate: ["gpt-5.4", "gemini-2.5-pro", "grok-4-1-fast-reasoning", "claude-sonnet-4-6"],
-  quick: ["gpt-5-nano", "gemini-2.0-flash-lite", "grok-3-fast", "claude-haiku-4-5-20251001"],
+  opinion: [CURRENT_GEMINI_PRO, "gpt-5.4", "grok-4-1-fast-reasoning"],
+  debate: ["gpt-5.4", CURRENT_GEMINI_PRO, "grok-4-1-fast-reasoning", "claude-sonnet-4-6"],
+  quick: [CHEAP_OPENAI_MODEL, "gemini-2.0-flash-lite", "grok-3-fast", "claude-haiku-4-5-20251001"],
   // Pro - dual-pro mode (CLI `pro` keyword, no --model override) runs the
   // first two entries in parallel: GPT-5.4 Pro + Kimi K2.6.
   pro: ["gpt-5.4-pro", "moonshotai/kimi-k2.6", "gpt-5.5-pro", "o3-pro", "claude-opus-4-6", "gpt-5.2-pro"],

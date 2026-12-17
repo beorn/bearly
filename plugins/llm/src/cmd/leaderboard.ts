@@ -4,7 +4,7 @@
  */
 
 import { ask } from "../lib/research"
-import { getModel, type Model, type ModelResponse } from "../lib/types"
+import { getModel, type Model, type ModelResponse, CHEAP_OPENAI_MODEL } from "../lib/types"
 import { emitJson, isJsonMode } from "../lib/output-mode"
 import type { LeaderboardRow } from "../lib/dual-pro"
 import { confirmOrExit, promptChoice } from "../ui/confirm"
@@ -196,7 +196,7 @@ export async function runBacktest(opts: {
   const runner = getModel(cfg.mainstays[1])
   const challengerId = opts.challengerOverride ?? cfg.splitTestPool[0]
   const challenger = opts.noChallenger ? undefined : challengerId ? getModel(challengerId) : undefined
-  const judgeModel = getModel(opts.quick ? "gpt-5-nano" : cfg.judge) ?? getModel("gpt-5-mini")
+  const judgeModel = getModel(opts.quick ? CHEAP_OPENAI_MODEL : cfg.judge) ?? getModel(CHEAP_OPENAI_MODEL)
   const opinionModels = [...(opts.noOldFire ? [] : [champion, runner]), champion, runner, challenger].filter(
     (model) => model !== undefined,
   )
