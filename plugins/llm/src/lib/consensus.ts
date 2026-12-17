@@ -8,7 +8,7 @@ import { queryModel } from "./research"
 import { isProviderAvailable } from "./providers"
 import { serializeCost } from "./cost"
 import type { Model, ModelResponse, ConsensusResult, ThinkingLevel } from "./types"
-import { getModelsForLevel, getModel, MODELS } from "./types"
+import { getModelsForLevel, getModel, MODELS, CHEAP_OPENAI_MODEL } from "./types"
 
 export interface ConsensusOptions {
   question: string
@@ -141,11 +141,14 @@ Format your response as JSON:
   // referenced here historically but isn't in our MODELS registry — the
   // lookup silently falls through to the costTier==="low" fallback, making
   // the explicit preference a no-op. Rewritten to prefer models we actually
-  // ship: Claude 4.5 Haiku and GPT-5-nano (both low-cost, fast, reliable).
+  // ship: Claude 4.5 Haiku, GPT-4o mini, and the current cheap OpenAI id
+  // (#45953: gpt-5-nano was shut 2026-12-11).
   const synthesisModel =
     MODELS.find(
       (m) =>
-        (m.modelId === "claude-haiku-4-5-20251001" || m.modelId === "gpt-5-nano" || m.modelId === "gpt-4o-mini") &&
+        (m.modelId === "claude-haiku-4-5-20251001" ||
+          m.modelId === CHEAP_OPENAI_MODEL ||
+          m.modelId === "gpt-4o-mini") &&
         isProviderAvailable(m.provider),
     ) || MODELS.find((m) => m.costTier === "low" && isProviderAvailable(m.provider))
 

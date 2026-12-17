@@ -4,14 +4,14 @@
  * `content` field added 2026-04-27, or alive `outputFile` path).
  *
  * Read ab-pro.jsonl → filter unjudged entries with recoverable content →
- * fire judge on each (gpt-5-mini default; gpt-5-nano if --quick) → in
+ * fire judge on each (cheap OpenAI id by default; same model with --quick) → in
  * --apply mode, rewrite the file in place with augmented entries (with
  * .bak backup); otherwise dry-run reports counts only.
  */
 
 import { ask } from "../lib/research"
 import { isProviderAvailable, getProviderEnvVar } from "../lib/providers"
-import { getModel, type ModelResponse } from "../lib/types"
+import { getModel, type ModelResponse, CHEAP_OPENAI_MODEL } from "../lib/types"
 import { emitJson, isJsonMode } from "../lib/output-mode"
 import { outputTokenStop, formatCostColumns } from "../lib/format"
 import { resolveCostForModel, resolveResponseCost } from "../lib/pricing"
@@ -70,7 +70,7 @@ export async function runJudgeHistory(opts: {
   const cfg = await dualPro.loadConfig()
   const fs = await import("fs")
   const entries = await dualPro.readAbProLog()
-  const judgeModelId = opts.quick ? "gpt-5-nano" : cfg.judge
+  const judgeModelId = opts.quick ? CHEAP_OPENAI_MODEL : cfg.judge
   const judgeModel = getModel(judgeModelId)
   if (!judgeModel) {
     console.error(`Judge model not in registry: ${judgeModelId}`)

@@ -11,14 +11,14 @@
  *     we've already fetched), so it costs nothing on top of the pricing run.
  *
  *   Stage 2 — promotion (`bun llm pro --discover-models [--apply]`):
- *     Reads the artifact, fires a cheap classifier (gpt-5-nano) per
+ *     Reads the artifact, fires a cheap classifier per
  *     candidate to filter obvious noise (dated snapshots that should map
  *     via apiModelId, deprecated/private-beta entries, garbage pricing).
  *     Without --apply: prints a markdown table for review.
  *     With --apply: writes `/tmp/llm-new-models.patch` — a unified diff the
  *     user reviews and applies via `git apply`.
  *
- * The classifier is gpt-5-nano on purpose. ~$0.0005 per candidate × ~30
+ * The classifier is the cheap OpenAI id on purpose. Low cost per candidate × ~30
  * candidates = $0.02 per scan. Anything more expensive defeats the point of
  * "run weekly to keep the registry fresh."
  *
@@ -29,7 +29,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs"
 import { join } from "path"
-import { SKUS, PROVIDER_ENDPOINTS, type Model } from "./types"
+import { SKUS, PROVIDER_ENDPOINTS, type Model, CHEAP_OPENAI_MODEL } from "./types"
 
 // `providers` and `research` are imported lazily inside the LLM-driven
 // functions below. Tests that exercise the pure transformation surface
@@ -384,7 +384,7 @@ export async function classifyCandidates(
 }
 
 /**
- * Pick the cheapest available classifier — `gpt-5-nano` if OpenAI is up,
+ * Pick the cheapest available classifier — the current cheap OpenAI id if OpenAI is up,
  * otherwise whatever the "quick" tier resolves to. Never throws — returns
  * `null` if no provider is available, and the caller bails.
  *
@@ -394,9 +394,9 @@ export async function classifyCandidates(
 export async function selectClassifierModel(): Promise<Model | null> {
   const { isProviderAvailable } = await import("./providers")
   const { getBestAvailableModel } = await import("./types")
-  // Try gpt-5-nano explicitly first.
+  // Try the cheap OpenAI id explicitly first (#45953: gpt-5-nano was shut 2026-12-11).
   if (isProviderAvailable("openai")) {
-    const sku = SKUS.find((s) => s.modelId === "gpt-5-nano")
+    const sku = SKUS.find((s) => s.modelId === CHEAP_OPENAI_MODEL)
     const ep = sku ? PROVIDER_ENDPOINTS[sku.modelId] : undefined
     if (sku && ep) {
       return { ...sku, provider: ep.provider }

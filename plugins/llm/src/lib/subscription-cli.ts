@@ -82,7 +82,7 @@ const AGY_SUBSCRIPTION_MODEL = "gemini-4-neon-high"
  *
  * The SKUs here are exactly those the plugin's mode table (types.ts
  * `BEST_MODELS`) selects for openai: default/deep/debate use gpt-5.4, pro uses
- * gpt-5.4-pro, quick uses gpt-5-nano. A SKU with no row is REFUSED by name
+ * gpt-5.4-pro, quick uses the cheap OpenAI id (#45953: gpt-5-nano was shut). A SKU with no row is REFUSED by name
  * before spawn (see {@link resolveSubscriptionRoute}), never answered by a
  * substitute. `gpt-5.5` is codex's current OpenAI workhorse (codex migrates it
  * to gpt-5.6-sol); the rows map each plugin SKU to it explicitly rather than
