@@ -51,6 +51,16 @@
   `describeDispatchFailure()` directly, which owns the message together with
   `httpStatus` and `providerCode`.
 
+### Fixed
+
+- `bun llm pro --discover-models` no longer reports success when it never
+  looked. A missing or unreadable `~/.cache/bearly-llm/new-models.json` now says
+  NOT CHECKED and exits 3; a fresh artifact with no candidates says it checked
+  at that timestamp and found nothing new. Before, both printed "run `bun llm
+  update-pricing` first to populate" and exited 0, which told /sop a run passed
+  while the pricing task in the same run had just written the artifact
+  (#45951).
+
 ## 0.10.0 (2026-04-28)
 
 User-visible behavior change: the JSON envelope's `file` field is now

@@ -35,14 +35,17 @@ export async function runDiscoverModels(opts: { apply?: boolean; classify?: bool
     formatRawDiscoveryTable,
     generateRegistryPatch,
     selectClassifierModel,
+    discoveryVerdict,
   } = await import("../lib/discover")
 
   const artifact = loadNewModelsArtifact()
   if (!artifact || artifact.candidates.length === 0) {
-    console.error(
-      "No candidates in ~/.cache/bearly-llm/new-models.json. Run `bun llm update-pricing` first to populate.",
-    )
-    if (isJsonMode()) emitJson({ status: "empty", candidates: 0 })
+    // A missing cache is NOT CHECKED; a fresh artifact with no candidates is a
+    // real "nothing new". They never share a message or an exit code (#45951).
+    const verdict = discoveryVerdict(artifact)
+    console.error(verdict.message)
+    if (isJsonMode()) emitJson({ status: verdict.status, candidates: 0 })
+    if (verdict.exitCode !== 0) process.exitCode = verdict.exitCode
     return
   }
 

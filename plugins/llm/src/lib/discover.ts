@@ -87,6 +87,33 @@ export function getNewModelsPath(): string {
   return NEW_MODELS_FILE
 }
 
+/**
+ * What a zero-candidate read means (#45951).
+ *
+ * An absent or unreadable artifact is NOT CHECKED: discovery had no input, so
+ * "no new models" would be a claim nobody made. An artifact that exists with no
+ * candidates WAS checked at `discoveredAt` — every LiteLLM entry it saw is
+ * already tracked — and is an honest "nothing new". Collapsing the two made /sop
+ * record `pass` for a run that never looked, and printed "run `bun llm
+ * update-pricing` first" over an artifact that same run had just written.
+ */
+export function discoveryVerdict(
+  artifact: NewModelsArtifact | null,
+): { status: "not-checked"; message: string; exitCode: 3 } | { status: "nothing-new"; message: string; exitCode: 0 } {
+  if (artifact === null) {
+    return {
+      status: "not-checked",
+      message: `Model discovery was NOT CHECKED: ${NEW_MODELS_FILE} is missing or unreadable. Run \`bun llm update-pricing\` to write it, then re-run discovery.`,
+      exitCode: 3,
+    }
+  }
+  return {
+    status: "nothing-new",
+    message: `Model discovery checked ${artifact.discoveredAt}: nothing new — every LiteLLM entry it saw is already tracked.`,
+    exitCode: 0,
+  }
+}
+
 // ============================================================================
 // Capability-hint extraction
 // ============================================================================
