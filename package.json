@@ -56,7 +56,7 @@
     "@ai-sdk/openai-compatible": "3.0.100",
     "@ai-sdk/perplexity": "5.0.42",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@silvery/commander": "0.30.0",
+    "@silvery/commander": "0.31.1",
     "@termless/core": "0.11.0",
     "@termless/xtermjs": "0.11.0",
     "ai": "7.1.1",
