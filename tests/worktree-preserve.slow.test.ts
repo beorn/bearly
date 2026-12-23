@@ -1704,77 +1704,6 @@ process.exit(result.exitCode)
     }
   }, 60_000)
 
-  /** Child fixture for hh #43334: a merge landed on the fetched origin copy, and a Yrd preview ref holding a commit with
-   * the given tree and the landed merge's parents (a different message, so a different sha). */
-  async function previewBesideLandedMerge(
-    child: string,
-    previewTree: string,
-  ): Promise<{ landed: string; preview: string; ref: string }> {
-    const side = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m side`.text()).trim()
-    const landed = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -p ${side} -m landed`.text()).trim()
-    await $`git -C ${child} update-ref refs/gitomic/fetched/origin/heads/main ${landed}`.quiet()
-    const preview = (await $`git -C ${child} commit-tree ${previewTree} -p HEAD -p ${side} -m preview`.text()).trim()
-    const ref = `refs/yrd/preview/4c98534/feat%2Fx/${preview}`
-    await $`git -C ${child} update-ref ${ref} ${preview}`.quiet()
-    return { landed, preview, ref }
-  }
-
-  /** @failure preserve refuses a storeless child whose only commit no remote reaches is Yrd's own merge preview of a
-   * change that has since landed: same parents and tree as the merge on main, only the timestamp differs. Nothing in it
-   * is unique, and no seat may delete a Yrd ref. Measured hh #43334: /hh/var/wt/dev15-40970 (vendor/terminfo.dev
-   * 19b5acf62a8b, a duplicate of de59eb8a8) could not be removed.
-   * @level l2 @consumer #43334 bun worktree remove @testonly none */
-  test("43334: a storeless child whose only unreached commit is a Yrd preview duplicating a landed merge is skipped, naming the preview", async () => {
-    const mainRepo = await buildSubmoduleMain()
-    const originalCwd = process.cwd()
-    const worktreePath = join(sandbox, "main-wt5")
-    const child = join(worktreePath, "vendor/sub")
-    try {
-      process.chdir(mainRepo)
-      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
-      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
-      const childHead = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
-      const tree = (await $`git -C ${child} rev-parse HEAD^{tree}`.text()).trim()
-      const { landed, preview, ref } = await previewBesideLandedMerge(child, tree)
-      const childRefs = await $`git -C ${child} show-ref`.text()
-      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
-      mkdirSync(join(mainRepo, "vendor/sub"))
-      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
-      expect(result.preserved).toBe(true)
-      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub", head: childHead })])
-      expect(result.skipped?.[0]?.reason).toContain(ref)
-      expect(result.skipped?.[0]?.reason).toContain(preview.slice(0, 12))
-      expect(result.skipped?.[0]?.reason).toContain(landed.slice(0, 12))
-      expect(await $`git -C ${child} show-ref`.text()).toBe(childRefs)
-    } finally {
-      process.chdir(originalCwd)
-    }
-  }, 60_000)
-
-  /** @failure a Yrd preview whose tree matches no landed merge is a result nobody else holds: preserve must still
-   * refuse it, and name it, rather than skip every refs/yrd/preview/** ref (hh #43334).
-   * @level l2 @consumer #43334 bun worktree remove @testonly none */
-  test("43334: a Yrd preview whose tree differs from every landed merge still refuses, by name", async () => {
-    const mainRepo = await buildSubmoduleMain()
-    const originalCwd = process.cwd()
-    const worktreePath = join(sandbox, "main-wt5")
-    const child = join(worktreePath, "vendor/sub")
-    try {
-      process.chdir(mainRepo)
-      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
-      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
-      const emptyTree = (await $`git -C ${child} mktree < /dev/null`.text()).trim()
-      const { ref } = await previewBesideLandedMerge(child, emptyTree)
-      rmSync(join(mainRepo, "vendor/sub"), { recursive: true, force: true })
-      mkdirSync(join(mainRepo, "vendor/sub"))
-      await expect(
-        preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false }),
-      ).rejects.toThrow(ref)
-    } finally {
-      process.chdir(originalCwd)
-    }
-  }, 60_000)
-
   /** hh #39109: make the slot's child a worktree of shared main's module store — the measured dev15-40970 topology,
    * where the slot-side gitdir dies with the slot but the common dir (refs, objects, pins) survives. The primary
    * checkout stays an empty directory, as it does when the component has left the code repository. */
@@ -1871,38 +1800,6 @@ process.exit(result.exitCode)
         "holds 1 commit(s) outside its remote default branch, archive refs, available tags and matching GitSuper pins",
       )
       await expect(attempt).rejects.toThrow("re-attach it")
-    } finally {
-      process.chdir(originalCwd)
-    }
-  }, 60_000)
-
-  /** @failure proven shared roots must apply to yrdPreviewsOnly's residual sets too: a pin-covered commit beside a Yrd
-   * preview of a landed merge still closes, naming both (hh #39109, @cto dd7ceb81).
-   * @level l2 @consumer #39109 bun worktree remove @testonly none */
-  test("39109: a shared pin beside a landed Yrd preview is skipped, naming the preview, the store, the pin and tip", async () => {
-    const mainRepo = await buildSubmoduleMain()
-    const originalCwd = process.cwd()
-    const worktreePath = join(sandbox, "main-wt5")
-    try {
-      process.chdir(mainRepo)
-      await createWorktree("wt5", undefined, { install: false, direnv: false, hooks: false })
-      writeFileSync(join(worktreePath, "README.md"), "root dirt to preserve\n")
-      const child = await shareSubmoduleStore(worktreePath, mainRepo)
-      const store = realpathSync(join(mainRepo, ".git/modules/vendor/sub"))
-      const pinned = (await $`git -C ${child} commit-tree HEAD^{tree} -p HEAD -m pinned`.text()).trim()
-      const pin = `refs/git-super/pins/${pinned}`
-      await $`git -C ${child} update-ref ${pin} ${pinned}`.quiet()
-      const tree = (await $`git -C ${child} rev-parse HEAD^{tree}`.text()).trim()
-      const { landed, preview, ref } = await previewBesideLandedMerge(child, tree)
-      const result = await preserveSlotState(worktreePath, "wt5", mainRepo, { quiet: true, includeAhead: false })
-      expect(result.preserved).toBe(true)
-      expect(result.skipped).toEqual([expect.objectContaining({ path: "vendor/sub" })])
-      expect(result.skipped?.[0]?.reason).toContain(ref)
-      expect(result.skipped?.[0]?.reason).toContain(preview.slice(0, 12))
-      expect(result.skipped?.[0]?.reason).toContain(landed.slice(0, 12))
-      expect(result.skipped?.[0]?.reason).toContain(store)
-      expect(result.skipped?.[0]?.reason).toContain(pin)
-      expect(result.skipped?.[0]?.reason).toContain(pinned.slice(0, 12))
     } finally {
       process.chdir(originalCwd)
     }

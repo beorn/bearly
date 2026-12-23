@@ -2795,79 +2795,6 @@ async function gitlinksRecorded(repo: string, gitlinks: ReadonlyMap<string, stri
 }
 
 /** Preservation reads and writes must never turn a failed Git command into empty state. */
-/** The remote copies a slot's child may lean on: what somebody else publishes (#42702). */
-const REMOTE_COPIES = ["--remotes", "--glob=refs/gitomic/fetched/*"] as const
-const YRD_PREVIEWS = "refs/yrd/preview/"
-
-/**
- * hh #43334: when every commit no remote reaches sits only under Yrd's own merge previews (refs/yrd/preview/**), sort
- * those previews. A preview commit whose tree and parents equal a commit a remote copy reaches is that merge, rebuilt
- * with another timestamp: nothing in it is unique. Any other preview commit is a result nobody else holds. Returns
- * undefined when some unreached commit is outside the previews (the caller's plain refusal stands); otherwise each
- * preview ref named, `landed` as `<ref> (<preview> = <merge>)`, `unique` as `<ref> (<commit>)`.
- *
- * hh #39109 (@cto dd7ceb81): `survivingRoots` are the ref roots already proven to survive removal (git-super pins in
- * the component's shared module store). They are subtracted with the remote copies — the merge-LANDED twin search
- * below stays limited to REMOTE_COPIES, because a local pin is never evidence that a preview landed.
- */
-async function yrdPreviewsOnly(
-  root: string,
-  recorded: string,
-  survivingRoots: readonly string[] = [],
-): Promise<{ landed: string[]; unique: string[] } | undefined> {
-  const outside = await preserveGit(root, [
-    "rev-list",
-    "-n",
-    "1",
-    `--exclude=${YRD_PREVIEWS}*`,
-    "--all",
-    "--not",
-    ...REMOTE_COPIES,
-    recorded,
-    ...survivingRoots,
-  ])
-  if (outside !== "") return undefined
-  const rows = await preserveGit(root, [
-    "rev-list",
-    "--no-commit-header",
-    "--format=%H %T %P",
-    `--glob=${YRD_PREVIEWS}*`,
-    "--not",
-    ...REMOTE_COPIES,
-    recorded,
-    ...survivingRoots,
-  ])
-  if (rows === "") return undefined
-  const landed: string[] = []
-  const unique: string[] = []
-  for (const row of rows.split("\n")) {
-    const [commit = "", tree = "", ...parents] = row.split(" ")
-    const twin =
-      parents.length === 0
-        ? undefined
-        : (
-            await preserveGit(root, [
-              "rev-list",
-              "--no-commit-header",
-              "--format=%H %T %P",
-              "--ancestry-path",
-              `^${parents[0]}`,
-              ...REMOTE_COPIES,
-            ])
-          )
-            .split("\n")
-            .find((candidate) => candidate.split(" ").slice(1).join(" ") === [tree, ...parents].join(" "))
-            ?.split(" ")[0]
-    const refs = (
-      await preserveGit(root, ["for-each-ref", "--format=%(refname)", "--contains", commit, YRD_PREVIEWS])
-    ).split("\n")
-    const named = refs.filter((ref) => ref !== "").join(" ") || `a commit under ${YRD_PREVIEWS}`
-    if (twin === undefined) unique.push(`${named} (${commit.slice(0, 12)})`)
-    else landed.push(`${named} (${commit.slice(0, 12)} = ${twin.slice(0, 12)})`)
-  }
-  return { landed, unique }
-}
-
 async function preserveGit(repo: string, args: string[]): Promise<string> {
   const result = await safeExec($`git -C ${repo} ${args}`)
   if (result.exitCode !== 0) {
@@ -3040,24 +2967,12 @@ async function readStorelessRepository(
       reason: `no primary store at ${storeless}; clean on its recorded pin ${head.slice(0, 12)}, nothing to preserve${pinNote}`,
     }
   }
-  const previews = unreached === null ? undefined : await yrdPreviewsOnly(repo.root, recorded, provedRoots)
-  if (previews !== undefined && previews.unique.length === 0) {
-    return {
-      path: repo.path,
-      head,
-      reason:
-        `no primary store at ${storeless}; clean on its recorded pin ${head.slice(0, 12)}; its only unreached ` +
-        `commits are Yrd merge previews of merges already landed: ${previews.landed.join(", ")}${pinNote}`,
-    }
-  }
   const holds =
     dirtyLines.length > 0
       ? `has ${dirtyLines.split("\n").length} uncommitted path(s)`
       : head !== recorded
         ? `is at ${head.slice(0, 12)}, off its recorded pin ${recorded.slice(0, 12)}`
-        : previews !== undefined
-          ? `holds Yrd merge previews whose tree and parents match no landed merge: ${previews.unique.join(", ")}${pinGap}`
-          : `holds commits on local refs that neither its recorded pin nor a remote copy (refs/remotes/**, refs/gitomic/fetched/**) reaches (${unreached?.slice(0, 12)})${pinGap}`
+        : `holds commits on local refs that neither its recorded pin nor a remote copy (refs/remotes/**, refs/gitomic/fetched/**) reaches (${unreached?.slice(0, 12)})${pinGap}`
   throw new Error(
     `preserve: primary submodule store ${storeless} is not initialized and ${repo.path} ${holds}; no worktree was removed`,
   )
