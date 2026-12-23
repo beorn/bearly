@@ -324,7 +324,8 @@ function gitMetadataCacheKey(root: string, env: NodeJS.ProcessEnv): string {
  * Scope is the invocation: the entry is memoized in the ambient
  * `runWithGitMetadataScope` store (one per CLI run, one per daemon command),
  * keyed by the queried root's realpath and the git environment. Outside any
- * scope nothing is memoized — a direct probe every time.
+ * scope nothing is memoized — a direct probe every time. A `failure` is never
+ * memoized: one git that could not start must not answer the later questions.
  * A root that is not in Git answers `no-repo` (rc 128, "not a git repository");
  * any other non-zero exit answers `failure` carrying git's stderr, so a caller
  * still refuses with the exact message it refused with before.
@@ -338,7 +339,7 @@ export function resolveGitMetadata(root: string, options: GitMetadataOptions = {
     if (hit !== undefined) return hit
   }
   const probe = probeGitMetadata(root, env)
-  if (store !== undefined && key !== null) store.set(key, probe)
+  if (store !== undefined && key !== null && probe.kind !== "failure") store.set(key, probe)
   return probe
 }
 

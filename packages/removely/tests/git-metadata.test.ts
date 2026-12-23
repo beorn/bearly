@@ -92,6 +92,12 @@ describe("resolveGitMetadata — one rev-parse answering every repository questi
     expect(runWithGitMetadataScope(() => resolveGitMetadata(root, { cache: false }))).not.toBe(inside.first)
     // Separate invocations do not share entries — the row @cto required for two commands in one worker.
     expect(runWithGitMetadataScope(() => resolveGitMetadata(root))).not.toBe(inside.first)
+    const late = join(scratch("late"), "repo")
+    const kinds = runWithGitMetadataScope(() => [
+      resolveGitMetadata(late).kind,
+      resolveGitMetadata(initRepo(late)).kind,
+    ])
+    expect(kinds, "a failed answer is not kept: the next question asks git again").toEqual(["failure", "repo"])
   })
 
   test("keys the memo by realpath root and by git environment inside one scope", () => {
