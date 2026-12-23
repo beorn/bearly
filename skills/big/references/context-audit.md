@@ -23,7 +23,7 @@ testable claim with the row contract below.
 | **Existing functions** | What functions already do similar work, and what is their API surface? |
 | **Existing exports** | What is the public surface today? |
 | **Filename-stem grep** | Is there a parallel implementation under a `frame*`/`trace*`-style name? |
-| **Accepted decisions** | Was this already decided? `/hh/docs/@adr/`, then `docs/decisions/` and `.claude/arch-decisions/` as legacy evidence, verified against current code, `pm/about/` and `pm/pm-plan.md`. |
+| **Accepted decisions** | Was this already decided? `/hh/docs/@adr/`, then `docs/decisions/` and `.claude/arch-decisions/` as legacy evidence, verified against current code, `pm/about/` and `pm/pm-plan.md`. For core-model or architecture work, read these whole before drawing or answering: the product's `docs/adr/`, `laser/principles.md` § composed and `hub/composition.md`, plus the product's glossary, its layers test if it has one (Hightea: `tests/layers.ts`) and that day's rulings. |
 | **Prior beads** | Has this come up before? `hh-km bd query <topic>` + `bun recall <topic>`. |
 | **Design docs + guide** | READ (not just grep) the canonical guide AND the design doc — a redesign without them repeats invent-the-existing-thing. |
 | **House doctrine** | Which `laser/principles.md` slugs govern the change? Read the doctrine and exemplars they cite, and open one sibling product that already does it; a departure is a finding. |
@@ -86,6 +86,8 @@ Replace placeholders with findings, a checked absence or an explicit blocker; ne
 
 ```markdown
 ## Context — <topic>
+
+Prior: <requirement, design or decision found, or "none found in <where searched>"> — <link to its umbrella issue; every "Prior:" line carries one>
 
 ### What already exists
 - `<API name>` in `<file>` — <one-line description of the surface>
