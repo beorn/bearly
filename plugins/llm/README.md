@@ -147,7 +147,7 @@ bun --no-env-file tools/llm.ts pro --discover-models --apply
 git apply /tmp/llm-new-models.patch   # human reviews and applies
 ```
 
-The classifier (`gpt-5-nano`) filters obvious noise — dated snapshots that
+The classifier (`gpt-6.1-terra`) filters obvious noise — dated snapshots that
 should map via `apiModelId`, deprecated/private-beta entries, garbage pricing.
 `needs-review` items appear under a `## Pending review` heading so the human
 can act on them without them entering the diff. Run weekly via `/sop infra`
@@ -255,7 +255,7 @@ is updated unconditionally so `bun --no-env-file llm quota` always has fresh fal
 even when `--quota` wasn't set.
 
 ```bash
-bun --no-env-file tools/llm.ts "ping" --model gpt-5-nano --json --quota | jq .quota
+bun --no-env-file tools/llm.ts "ping" --model gpt-6.1-terra --json --quota | jq .quota
 # {
 #   "remainingRequests": 487,
 #   "remainingTokens": 145000,

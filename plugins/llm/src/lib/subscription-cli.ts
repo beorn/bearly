@@ -105,6 +105,7 @@ export interface CodexSubscriptionRow {
 const CODEX_SUBSCRIPTION_ANSWER_MODEL = "gpt-6.2-sol"
 
 export const CODEX_SUBSCRIPTION_MODEL: Record<string, CodexSubscriptionRow> = {
+  "gpt-6.1-terra": { model: "gpt-6.1-terra", effort: "low" },
   "gpt-5.5": { model: CODEX_SUBSCRIPTION_ANSWER_MODEL, effort: "medium" },
   "gpt-5.5-pro": { model: CODEX_SUBSCRIPTION_ANSWER_MODEL, effort: "high" },
   "gpt-5.4": { model: CODEX_SUBSCRIPTION_ANSWER_MODEL, effort: "medium" },

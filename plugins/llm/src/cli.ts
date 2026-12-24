@@ -485,7 +485,7 @@ KEYWORDS
                          (--limit N, --quick for cheap judge, --apply to write)
                          (--quick smoke-test mode; --no-old-fire skips OLD)
   pro --discover-models  Show auto-discovered model candidates (raw, free).
-                         Add --classify to pre-filter via gpt-5-nano (~$0.02 / 30
+                         Add --classify to pre-filter via gpt-6.1-terra (~$0.02 / 30
                          candidates). Add --apply to emit a unified diff at
                          <outputDir>/llm-new-models.patch for manual git apply.
                          (run update-pricing first to populate the cache)

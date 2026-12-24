@@ -373,6 +373,16 @@ export type CompareOptions = z.infer<typeof CompareOptionsSchema>
 // ============================================================================
 
 const SKUS_DATA: SkuConfig[] = [
+  // OpenAI - GPT-6.1 series (2026-10-26)
+  {
+    modelId: "gpt-6.1-terra",
+    displayName: "GPT-6.1 Terra",
+    isDeepResearch: false,
+    costTier: "low",
+    inputPricePerM: 1.0,
+    outputPricePerM: 5.0,
+    typicalLatencyMs: 5000,
+  },
   // OpenAI - GPT-5.5 "Spud" series (announced 2026-04-23)
   {
     modelId: "gpt-5.5",
@@ -1016,6 +1026,11 @@ export const SKUS: readonly SkuConfig[] = Object.freeze(SKUS_DATA.map((s) => Obj
 const NO_CAPS: Capabilities = { webSearch: false, backgroundApi: false, vision: false, deepResearch: false }
 
 const ENDPOINTS_DATA: Record<string, ProviderEndpoint> = {
+  // OpenAI — GPT-6.1
+  "gpt-6.1-terra": {
+    provider: "openai",
+    capabilities: { ...NO_CAPS, webSearch: true, backgroundApi: true, vision: true },
+  },
   // OpenAI — GPT-5.5
   "gpt-5.5": { provider: "openai", capabilities: { ...NO_CAPS, webSearch: true, backgroundApi: true, vision: true } },
   "gpt-5.5-pro": {
@@ -1706,13 +1721,10 @@ export function requiresConfirmation(model: Model | SkuConfig, threshold = 0.1):
 /**
  * The cheap OpenAI tier every cheap slot points at (#45953).
  *
- * gpt-5-mini and gpt-5-nano were shut down 2026-12-11 (market report
- * 2026-12-17), so slots still naming them asked a retired id. gpt-5.4 is the
- * cheapest general OpenAI id this registry carries today; GPT-6.1 Terra
- * ($1/$5) is the intended replacement for the cheap slot once its API id is
- * verified against OpenAI's model list — this registry has no verified id for it.
+ * GPT-6.1 Terra, $1 in and $5 out per million tokens. Id and price read on
+ * 2026-12-24 at https://developers.openai.com/api/docs/models/gpt-6.1-terra (#48196).
  */
-export const CHEAP_OPENAI_MODEL = "gpt-5.4"
+export const CHEAP_OPENAI_MODEL = "gpt-6.1-terra"
 
 /** The current Gemini Pro id; gemini-2.5-pro was deprecated and rerouted 2026-12-01 (#45953). */
 export const CURRENT_GEMINI_PRO = "gemini-3-pro-preview"
