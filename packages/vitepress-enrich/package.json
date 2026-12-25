@@ -1,7 +1,6 @@
 {
   "name": "vitepress-enrich",
   "version": "0.5.1",
-  "private": true,
   "description": "Glossary auto-linking, content linkification, SEO helpers, and tooltip CSS for VitePress sites",
   "license": "MIT",
   "author": "Bjørn Stabell <bjorn@stabell.org>",
