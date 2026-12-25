@@ -1,6 +1,6 @@
 /**
  * Build-time glossary validation — checks that glossary hrefs point to
- * real pages and reports coverage stats.
+ * real pages and, when one names a section, to an id the built page carries; reports coverage stats.
  *
  * Usage in VitePress config:
  * ```typescript
@@ -13,7 +13,7 @@
  * })
  * ```
  */
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { GlossaryEntity } from "./types.ts"
 
@@ -57,14 +57,11 @@ export function validateGlossary(
 
     withLinks++
 
-    // Check if the internal link target exists as a built page
-    const cleanHref = entity.href.replace(/^\//, "").replace(/\/$/, "")
+    const [pathPart = "", fragment] = entity.href.split("#")
+    const cleanHref = pathPart.replace(/^\//, "").replace(/\/$/, "")
     const candidates = [`${cleanHref}.html`, `${cleanHref}/index.html`, `${cleanHref}.md`]
 
-    const exists = candidates.some((c) => {
-      const fullPath = join(siteConfig.outDir, c)
-      return existsSync(fullPath)
-    })
+    const builtPage = candidates.map((c) => join(siteConfig.outDir, c)).find((fullPath) => existsSync(fullPath))
 
     // Also check against the pages list (source .md files)
     const pageExists = siteConfig.pages.some((p) => {
@@ -72,8 +69,24 @@ export function validateGlossary(
       return cleanPage === cleanHref || cleanPage === `${cleanHref}/index`
     })
 
-    if (!exists && !pageExists) {
+    if (builtPage === undefined && !pageExists) {
       broken.push(`"${entity.term}" → ${entity.href}`)
+      continue
+    }
+
+    if (fragment !== undefined && fragment !== "" && builtPage?.endsWith(".html") === true) {
+      const html = readFileSync(builtPage, "utf8")
+      const decoded = (() => {
+        try {
+          return decodeURIComponent(fragment)
+        } catch {
+          return fragment
+        }
+      })()
+      const ids = [`id="${fragment}"`, `id='${fragment}'`, `id="${decoded}"`]
+      if (!ids.some((id) => html.includes(id))) {
+        broken.push(`"${entity.term}" → ${entity.href} (the page has no ${ids[0]})`)
+      }
     }
   }
 
