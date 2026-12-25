@@ -42,6 +42,9 @@ export function glossaryPlugin(md: MarkdownIt, options: GlossaryPluginOptions): 
   const entities = compileEntities(options.entities)
 
   md.core.ruler.push("glossary_links", (state: StateCore) => {
+    // VitePress derives a page <title> with md.parseInline, which runs core rules; an <a> there resolves to "" (shouldAllowHtml: false).
+    if (state.inlineMode) return
+
     const linkedTerms = new Set<string>()
 
     for (const blockToken of state.tokens) {
