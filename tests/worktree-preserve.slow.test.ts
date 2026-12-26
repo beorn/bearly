@@ -600,63 +600,75 @@ process.exit(result.exitCode)
 
   /** @failure 30814: an arbitrary primary ref containing a clean off-target child hides required child and parent custody.
    * @level l2 @consumer yrd env close through the public Bearly preserve function @testonly none */
-  test("selected destinations keep a clean off-target child even when another primary ref contains it", async () => {
-    const mainRepo = await buildSubmoduleMain()
-    const slot = "wt5"
-    const worktreePath = join(sandbox, "main-wt5")
-    const originalCwd = process.cwd()
-    try {
-      process.chdir(mainRepo)
-      await createWorktree(slot, undefined, { base: "HEAD", install: false, direnv: false, hooks: false })
-      const child = join(worktreePath, "vendor/sub")
-      const primary = join(mainRepo, "vendor/sub")
-      await $`git -C ${child} switch -q -c task/issue`.quiet()
-      writeFileSync(join(child, "file.txt"), "clean off target child\n")
-      await commitAll(child, "child off target")
-      const childHead = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
-      await $`git -C ${primary} fetch -q ${child} ${childHead}`.quiet()
-      await $`git -C ${primary} update-ref refs/heads/unrelated ${childHead}`.quiet()
-      const rootHead = (await $`git -C ${worktreePath} rev-parse HEAD`.text()).trim()
-      const result = await preserveSlotState(worktreePath, slot, mainRepo, {
-        quiet: true,
-        selectDestinations: async (repositories) => {
-          expect(repositories.map((repo) => [repo.path, repo.needsPreserve])).toEqual([
-            [".", true],
-            ["vendor/sub", true],
-          ])
-          return new Map([
-            [
-              ".",
-              {
-                kind: "branch",
-                ref: `refs/heads/${slot}`,
-                remote: "origin",
-                expectedLocal: rootHead,
-                expectedRemote: null,
-              },
-            ],
-            [
-              "vendor/sub",
-              {
-                kind: "branch",
-                ref: "refs/heads/task/issue",
-                remote: "origin",
-                expectedLocal: null,
-                expectedRemote: null,
-              },
-            ],
-          ])
-        },
-      })
-      expect(result.submodules[0]).toMatchObject({ path: "vendor/sub", ref: "refs/heads/task/issue", sha: childHead })
-      expect(await $`git -C ${join(sandbox, "origin.git")} ls-tree refs/heads/${slot} vendor/sub`.text()).toContain(
-        childHead,
-      )
-      expect((await $`git -C ${join(sandbox, "sub")} rev-parse refs/heads/task/issue`.text()).trim()).toBe(childHead)
-    } finally {
-      process.chdir(originalCwd)
-    }
-  }, 60_000)
+  test.each(["other-ref", "equal-patch"] as const)(
+    "a selected clean off-target child is kept (%s)",
+    async (held) => {
+      const mainRepo = await buildSubmoduleMain()
+      const slot = "wt5"
+      const worktreePath = join(sandbox, "main-wt5")
+      const originalCwd = process.cwd()
+      try {
+        process.chdir(mainRepo)
+        await createWorktree(slot, undefined, { base: "HEAD", install: false, direnv: false, hooks: false })
+        const child = join(worktreePath, "vendor/sub")
+        const primary = join(mainRepo, "vendor/sub")
+        await $`git -C ${child} switch -q -c task/issue`.quiet()
+        writeFileSync(join(child, "file.txt"), "clean off target child\n")
+        await commitAll(child, "child off target")
+        const childHead = (await $`git -C ${child} rev-parse HEAD`.text()).trim()
+        await $`git -C ${primary} fetch -q ${child} ${childHead}`.quiet()
+        if (held === "other-ref") {
+          await $`git -C ${primary} update-ref refs/heads/unrelated ${childHead}`.quiet()
+        } else {
+          const published = join(sandbox, "sub")
+          await $`git -C ${published} fetch -q ${child} ${childHead}`.quiet()
+          await $`git -C ${published} cherry-pick -x ${childHead}`.quiet()
+          await $`git -C ${primary} fetch -q origin`.quiet()
+          expect((await $`git -C ${primary} cherry origin/main ${childHead}`.text()).trim()).toBe(`- ${childHead}`)
+        }
+        const rootHead = (await $`git -C ${worktreePath} rev-parse HEAD`.text()).trim()
+        const result = await preserveSlotState(worktreePath, slot, mainRepo, {
+          quiet: true,
+          selectDestinations: async (repositories) => {
+            expect(repositories.map((repo) => [repo.path, repo.needsPreserve])).toEqual([
+              [".", true],
+              ["vendor/sub", true],
+            ])
+            return new Map([
+              [
+                ".",
+                {
+                  kind: "branch",
+                  ref: `refs/heads/${slot}`,
+                  remote: "origin",
+                  expectedLocal: rootHead,
+                  expectedRemote: null,
+                },
+              ],
+              [
+                "vendor/sub",
+                {
+                  kind: "branch",
+                  ref: "refs/heads/task/issue",
+                  remote: "origin",
+                  expectedLocal: null,
+                  expectedRemote: null,
+                },
+              ],
+            ])
+          },
+        })
+        expect(result.submodules[0]).toMatchObject({ path: "vendor/sub", ref: "refs/heads/task/issue", sha: childHead })
+        expect(await $`git -C ${join(sandbox, "origin.git")} ls-tree refs/heads/${slot} vendor/sub`.text()).toContain(
+          childHead,
+        )
+        expect((await $`git -C ${join(sandbox, "sub")} rev-parse refs/heads/task/issue`.text()).trim()).toBe(childHead)
+      } finally {
+        process.chdir(originalCwd)
+      }
+    },
+    60_000,
+  )
 
   /** @failure 30814: a clean no-op skips caller authority checks or accepts a target changed during selection.
    * hh #43515 (@cto ba71413e): a fast-forward is now accepted and named, so the change here diverges (no parent).

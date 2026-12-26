@@ -3115,7 +3115,7 @@ export async function preserveSlotState(
             if (ancestry.exitCode !== 0 && ancestry.exitCode !== 1) {
               throw new Error(`preserve: cannot prove ${head} reachable in ${primary}: ${gitCommandError(ancestry)}`)
             }
-            ahead = ancestry.exitCode === 1 && !(await aheadMergedByPatch(primary, defaultTarget ?? primaryHead, head))
+            ahead = ancestry.exitCode === 1
           }
         }
       }

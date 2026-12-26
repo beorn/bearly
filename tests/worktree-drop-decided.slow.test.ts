@@ -80,7 +80,7 @@ afterEach(() => {
 /** @failure a drop-decided tree could not retire: preserve ran anyway and its custody push was refused
  * @level l2 @consumer #42593 worktree remove --drop-decided @testonly none */
 describe("#42593 an attested drop retires without preserving", () => {
-  test("the attested branch and tip retire the tree and keep nothing in any store", async () => {
+  test("the attested branch and tip retire the tree; only a component's own commit keeps a name (48698)", async () => {
     const mainRepo = await buildSubmoduleMain()
     const origCwd = process.cwd()
     try {
@@ -88,12 +88,13 @@ describe("#42593 an attested drop retires without preserving", () => {
       const tree = await pinOnlyTree(mainRepo, "dropped")
       const mainSub = join(mainRepo, "vendor/sub")
       const subRefsBefore = await refsOf(mainSub)
+      const pinned = (await $`git -C ${join(tree.path, "vendor/sub")} rev-parse HEAD`.text()).trim()
       const originBefore = await refsOf(join(sandbox, "origin.git"))
 
       await removeWorktree("dropped", { discardAttested: { branch: tree.branch, tip: tree.tip } })
 
       expect(existsSync(tree.path)).toBe(false)
-      expect(await refsOf(mainSub)).toBe(subRefsBefore)
+      expect(await refsOf(mainSub)).toBe(`refs/archive/preserve-worktree/${pinned} ${pinned}\n${subRefsBefore}`)
       expect(await refsOf(join(sandbox, "origin.git"))).toBe(originBefore)
       expect((await $`git -C ${mainRepo} for-each-ref refs/archive`.text()).trim()).toBe("")
     } finally {
