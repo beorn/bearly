@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest"
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest"
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -17,6 +17,14 @@ const site = (html?: string): { outDir: string; pages: string[] } => {
 }
 
 describe("validateGlossary", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {})
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it("does not report a link whose page and section both exist", () => {
     const result = validateGlossary([term("/guide/page#rendering")], site('<h2 id="rendering">Rendering</h2>'))
     expect(result.broken).toEqual([])
