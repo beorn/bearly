@@ -390,14 +390,18 @@ describe("cli-single-fire", () => {
       expect(generateTextMock).toHaveBeenCalledTimes(deep ? 0 : 1)
       const reports = env.stdout.filter((l) => l.trim().startsWith("{") && l.includes('"file"'))
       expect(reports).toHaveLength(1)
-      const report = JSON.parse(reports[0]!)
+      const report = JSON.parse(reports[0]!) as {
+        status?: unknown
+        error?: unknown
+        completion?: { returned?: unknown }
+      }
       expect(report.status).toBe(deep ? "failed" : mode === "login" ? "incomplete" : "completed")
       if (deep) expect(report.error).toMatch(/fixture.*quota exhausted.*paid API/)
       if (mode === "quota") {
         expect(env.stderr.filter((line) => line.includes("fixture") && line.includes("quota exhausted"))).toHaveLength(
           1,
         )
-        expect(report.completion.returned).toEqual(["a", "b"])
+        expect(report.completion!.returned).toEqual(["a", "b"])
       }
     },
     10_000,
