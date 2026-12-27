@@ -356,35 +356,52 @@ describe("cli-single-fire", () => {
     expect(jsonLines).toHaveLength(1)
   }, 10_000)
 
-  it("pro (dual) path fires both providers exactly once, writes one A/B log line", async () => {
-    const env = makeTestEnv()
-    resetGenerateTextToOk()
-
-    vi.resetModules()
-    // --no-challenger + --no-judge keep this test focused on the legacy
-    // 2-leg single-fire semantics. The 3-leg + judge path
-    // (km-bearly.llm-dual-pro-shadow-test) is exercised in
-    // dual-pro-shadow.test.ts.
-    process.argv = ["node", "cli.ts", "pro", "-y", "--no-challenger", "--no-judge", "test"]
-    const mod = await import("../src/cli")
-    await mod.main()
-
-    // Dual-pro fires both legs in parallel (non-streaming). The GPT leg now
-    // routes through queryOpenAIBackground (Responses API — recoverable),
-    // K2.6 stays on generateText (OpenRouter has no Responses API). Exactly
-    // one call on each mock. Double-fire — including a "preflight" generation
-    // before the real dispatch — would make either count exceed one.
-    expect(queryBackgroundMock.mock.calls.length).toBe(1)
-    expect(generateTextMock.mock.calls.length).toBe(1)
-
-    // A/B log: one line per invocation. Path built from CLAUDE_PROJECT_DIR or
-    // cwd — makeTestEnv doesn't override either, so the log lands under
-    // ~/.claude/projects/<encoded>/memory/ab-pro.jsonl. We assert the number
-    // of lines that WOULD have been appended by counting the appendFileSync
-    // calls? Simpler: verify finalizeOutput wrote exactly one combined report.
-    const jsonLines = env.stdout.filter((l) => l.trim().startsWith("{") && l.includes('"file"'))
-    expect(jsonLines).toHaveLength(1)
-  }, 10_000)
+  /** @failure Empty Codex quota fails a healthy panel, or an echoed prompt hides a real failure.
+   * @level l2 @consumer pro and deep callers with a subscription. */
+  it.each(["plain", "quota", "login", "deep"])(
+    "fires each requested leg once with %s",
+    async (mode) => {
+      const env = makeTestEnv()
+      resetGenerateTextToOk()
+      const deep = mode === "deep"
+      const quota = "ERROR: You’ve hit your usage limit. Try again tomorrow."
+      const stderrTail = mode === "login" ? `${quota}\nERROR: Invalid login` : quota
+      const run = vi.fn(async () => ({ exitCode: 1, timedOut: false, ms: 4, stderrTail }))
+      if (mode !== "plain") {
+        const harnessLauncher = join(import.meta.dirname, "fixtures/harness-launcher.ts")
+        vi.doMock(harnessLauncher, async (load) => ({
+          ...(await load<typeof import("./fixtures/harness-launcher")>()),
+          agCodeRunner: () => run,
+        }))
+        vi.stubEnv("BEARLY_LLM_MEMORY_DIR", env.tmpDir)
+        afterEach(() => {
+          vi.doUnmock(harnessLauncher)
+          vi.unstubAllEnvs()
+        })
+        const harnessLegs = [{ provider: "codex", model: "astra", profile: "fixture" }]
+        writeFileSync(join(env.tmpDir, "dual-pro-config.json"), JSON.stringify({ harnessLegs, harnessLauncher }))
+      }
+      const command = deep ? ["--deep", "--no-recover"] : ["pro", "--no-challenger", "--no-judge"]
+      const result = await runCli([...command, "-y", "test"])
+      expect(result.error).toBeUndefined()
+      expect(result.exited).toBe(deep || mode === "login" ? 1 : undefined)
+      expect(run).toHaveBeenCalledTimes(mode === "plain" ? 0 : 1)
+      expect(queryBackgroundMock).toHaveBeenCalledTimes(deep ? 0 : 1)
+      expect(generateTextMock).toHaveBeenCalledTimes(deep ? 0 : 1)
+      const reports = env.stdout.filter((l) => l.trim().startsWith("{") && l.includes('"file"'))
+      expect(reports).toHaveLength(1)
+      const report = JSON.parse(reports[0]!)
+      expect(report.status).toBe(deep ? "failed" : mode === "login" ? "incomplete" : "completed")
+      if (deep) expect(report.error).toMatch(/fixture.*quota exhausted.*paid API/)
+      if (mode === "quota") {
+        expect(env.stderr.filter((line) => line.includes("fixture") && line.includes("quota exhausted"))).toHaveLength(
+          1,
+        )
+        expect(report.completion.returned).toEqual(["a", "b"])
+      }
+    },
+    10_000,
+  )
 
   it("pro --dry-run resolves the fleet without provider calls or output writes", async () => {
     const env = makeTestEnv()

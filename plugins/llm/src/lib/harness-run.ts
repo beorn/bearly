@@ -11,6 +11,7 @@ import { NO_CLAUDE_LOGIN } from "./harness-account"
 
 /** A harness leg never waits longer than this, whatever the API leg timeout is. */
 export const HARNESS_RUN_TIMEOUT_CAP_MS = 300_000
+export const CODEX_QUOTA = "Codex subscription quota exhausted"
 
 /** How many stderr lines an incomplete leg keeps. */
 const STDERR_TAIL_LINES = 20
@@ -180,6 +181,11 @@ export async function runHarnessLeg(
   if (result.spawnError) return { ...base, ok: false, error: `spawn failed: ${result.spawnError}` }
   if (result.timedOut) return { ...base, ok: false, error: `timed out after ${timeoutMs}ms` }
   if (result.stdoutOverCap) return { ...base, ok: false, error: "stdout exceeded 1 MiB" }
+  // Match the final native error only. Codex also echoes the prompt on stderr.
+  const quota = /(?:^|\n)ERROR: You['’]ve hit your usage limit\.[^\n]*$/u
+  if (harness === "codex" && result.exitCode === 1 && quota.test(base.stderrTail ?? "")) {
+    return { ...base, ok: false, error: CODEX_QUOTA }
+  }
   if (result.exitCode !== 0) {
     return { ...base, ok: false, error: `exit ${result.exitCode ?? "null"}`, content: result.stdout }
   }

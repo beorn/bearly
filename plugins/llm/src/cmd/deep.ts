@@ -14,7 +14,7 @@ import { checkAndRecoverPartials } from "./recover"
 import { safeCurrentSeat, declaredHabitatEnvFile } from "../lib/env-preflight"
 import { loadConfig, type HarnessLeg } from "../lib/dual-pro"
 import { resolveClaudeHarnessAccount } from "../lib/harness-account"
-import { HARNESS_RUN_TIMEOUT_CAP_MS, runHarnessLeg } from "../lib/harness-run"
+import { CODEX_QUOTA, HARNESS_RUN_TIMEOUT_CAP_MS, runHarnessLeg } from "../lib/harness-run"
 
 const log = createLogger("bearly:llm")
 
@@ -285,7 +285,9 @@ async function runDeepHarnessLeg(args: {
     args.topic,
     undefined,
     undefined,
-    failure,
+    outcome.error === CODEX_QUOTA
+      ? `${failure}. For paid API research, run /deep with an empty harnessLegs list.`
+      : failure,
     undefined,
     servedBy,
   )

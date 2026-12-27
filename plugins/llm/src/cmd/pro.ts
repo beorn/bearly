@@ -56,7 +56,7 @@ import { formatCostColumns, estimateFleetCost } from "../lib/format"
 import { aggregateCosts, serializeCost, type CostFields, type ResolvedCost } from "../lib/cost"
 import { resolveResponseCost } from "../lib/pricing"
 import { resolveClaudeHarnessAccount } from "../lib/harness-account"
-import { judgeHarnessTexts, runHarnessLeg, type HarnessRunOutcome } from "../lib/harness-run"
+import { CODEX_QUOTA, judgeHarnessTexts, runHarnessLeg, type HarnessRunOutcome } from "../lib/harness-run"
 
 /** One completion rule for every requested leg, independent of its role. */
 function panelStatus(completion: ProCompletion): "completed" | "incomplete" | "failed" {
@@ -552,8 +552,10 @@ export async function runProDual(options: {
     missingCause?: ProCompletion["missing"][number]["cause"]
   }
   const harnessOutcomes = await harnessRuns
+  const skipped = (account: string) => `Skipped ${account}. ${CODEX_QUOTA}.`
   for (const leg of harnessOutcomes) {
     if (leg.ok) console.error(`  • harness ${leg.harness} ${leg.model} (account ${leg.account}) returned`)
+    else if (leg.error === CODEX_QUOTA) console.error(`  • ${skipped(leg.account)}`)
     else console.error(`  • harness ${leg.harness} ${leg.model} (account ${leg.account}) incomplete: ${leg.error}`)
   }
   const settledBySlot = new Map(legSlots.map((slot, i) => [slot.id, settledResults[i]!] as const))
@@ -1079,6 +1081,10 @@ export async function runProDual(options: {
     parts.push(`\n---\n`)
     parts.push(`## Harness legs`)
     for (const leg of harnessOutcomes) {
+      if (leg.error === CODEX_QUOTA) {
+        parts.push(skipped(leg.account))
+        continue
+      }
       parts.push(`### ${leg.harness} ${leg.model} (account ${leg.account})`)
       parts.push(leg.ok ? (leg.content ?? "") : `⚠️  Incomplete: ${leg.error ?? "no content"}`)
     }
@@ -1173,7 +1179,7 @@ export async function runProDual(options: {
     judges: { waived: !!options.noJudge, required: judgeRequired, returned: judgeReturned, failed: judgeFailed },
   }
   const panel = panelStatus(completion)
-  const status = harnessOutcomes.some((leg) => !leg.ok) ? "incomplete" : panel
+  const status = harnessOutcomes.some((leg) => !leg.ok && leg.error !== CODEX_QUOTA) ? "incomplete" : panel
   await finalizeOutput(combined, outputFile, sessionTag, {
     query: question,
     model: `dual-pro (${legOutcomes.map((l) => l.model.displayName).join(" + ")})`,
