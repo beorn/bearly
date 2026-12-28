@@ -361,6 +361,16 @@ describe("safeRemove refusals", () => {
 })
 
 describe("safeRemove success path", () => {
+  test.skipIf(process.platform === "win32")("preserves a trailing space in the containment root", async () => {
+    const base = await scratch()
+    const within = join(base, "build ")
+    const child = join(within, "child")
+    await mkdir(join(base, "build"))
+    await mkdir(child, { recursive: true })
+    await safeRemove(child, { within })
+    expect(await readdir(within)).toEqual([])
+  })
+
   test("removes a contained tree and verifies it is gone", async () => {
     const base = await scratch()
     const victim = join(base, "victim")
@@ -504,6 +514,17 @@ describe("tempTree", () => {
 })
 
 describe("safeRemoveSync — same predicate, no await", () => {
+  test.skipIf(process.platform === "win32")(
+    "removes only the directory with the requested trailing space",
+    async () => {
+      const base = await scratch()
+      await mkdir(join(base, "build"))
+      await mkdir(join(base, "build "))
+      safeRemoveSync(join(base, "build "), { within: base })
+      expect(await readdir(base)).toEqual(["build"])
+    },
+  )
+
   test("removes a contained tree and verifies it is gone", async () => {
     const base = await scratch()
     const victim = join(base, "victim")

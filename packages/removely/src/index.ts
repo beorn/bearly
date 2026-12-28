@@ -423,10 +423,10 @@ function resolveContainedPathForCaller(
   options: ResolveContainedPathOptions,
   caller: string,
 ): ContainedPath {
-  const raw = typeof target === "string" ? target.trim() : ""
-  if (raw.length === 0) throw new Error(`${caller}: empty target`)
-  const withinRaw = typeof within === "string" ? within.trim() : ""
-  if (withinRaw.length === 0) throw new Error(`${caller}: empty containment root for target ${raw}`)
+  const raw = typeof target === "string" ? target : ""
+  if (raw.trim().length === 0) throw new Error(`${caller}: empty target`)
+  const withinRaw = typeof within === "string" ? within : ""
+  if (withinRaw.trim().length === 0) throw new Error(`${caller}: empty containment root for target ${raw}`)
 
   let withinReal: string
   try {
@@ -498,14 +498,14 @@ interface RemovalTarget {
 }
 
 function resolveRemovalTarget(target: string, options: SafeRemoveOptions, caller: string): RemovalTarget | null {
-  const raw = typeof target === "string" ? target.trim() : ""
-  if (raw.length === 0) {
+  const raw = typeof target === "string" ? target : ""
+  if (raw.trim().length === 0) {
     throw new Error(
       `${caller}: empty target. An unset or mis-expanded path is the single most dangerous input this function can receive, so it is an error rather than a silent no-op.`,
     )
   }
-  const withinRaw = options.within?.trim() ?? ""
-  if (withinRaw.length === 0) {
+  const withinRaw = options.within ?? ""
+  if (withinRaw.trim().length === 0) {
     throw new Error(`${caller}: empty containment root for target ${raw}. \`within\` is mandatory.`)
   }
 
