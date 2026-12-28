@@ -92,8 +92,9 @@ read or write proves recovery.
 Provider keys come from the launch environment or the file explicitly named by
 `HAB_ENV_FILE` for this command. The file loader imports only provider keys and
 preserves keys already supplied by the launcher. It does not search checkouts
-or ancestor directories. Use `--no-env-file` when invoking Bun, including
-`bun --no-env-file llm`, so Bun does not load a cwd `.env` before the CLI starts.
+or ancestor directories. Run Bun from your trusted installation directory.
+Use `bun --no-env-file llm` to skip local environment files. This flag still
+allows Bun to read the working directory's `bunfig.toml`.
 
 ```bash
 # Quick question (~$0.02)

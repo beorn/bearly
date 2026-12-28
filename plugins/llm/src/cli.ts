@@ -520,7 +520,7 @@ FLAGS
                          line, all human text goes to stderr. Schema:
                          {file, model, tokens:{prompt,completion,total}, cost,
                          durationMs, responseId, status, ...}. Use with jq:
-                         bun llm pro --json "Q" | jq .file
+                         bun --no-env-file llm pro --json "Q" | jq .file
   --quota                Surface rate-limit headers from THIS call in the JSON
                          envelope (under the "quota" key). Zero extra HTTP.
                          The runtime quota cache is always updated regardless;

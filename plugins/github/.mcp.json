@@ -4,7 +4,9 @@
       "command": "bash",
       "args": [
         "-c",
-        "(cd \"${CLAUDE_PLUGIN_ROOT}\" && bun install --no-summary 2>/dev/null); exec bun \"${CLAUDE_PLUGIN_ROOT}/server.ts\""
+        "project=$PWD; cd -- \"$1\" && bun --no-env-file install --no-summary >&2 && CLAUDE_PROJECT_DIR=\"$project\" exec bun --no-env-file ./server.ts",
+        "github",
+        "${CLAUDE_PLUGIN_ROOT}"
       ]
     }
   }

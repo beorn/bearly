@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 /**
  * GitHub Channel — GitHub notifications for Claude Code
  *
@@ -6,12 +6,8 @@
  * (pushes, PRs, workflow runs, issues) and delivers them as channel
  * notifications to Claude Code sessions.
  *
- * Usage:
- *   # In .mcp.json:
- *   { "command": "bun", "args": ["vendor/bearly/tools/github-channel.ts"] }
- *
- *   # With options:
- *   bun vendor/bearly/tools/github-channel.ts --repos beorn/km --poll-interval 30
+ * From the plugin directory:
+ *   bun --no-env-file server.ts --repos beorn/km --poll-interval 30
  *
  *   # Launch Claude Code with the channel (approved spelling; the legacy
  *   # --dangerously-load-development-channels renders a blocking trust dialog):
@@ -70,9 +66,11 @@ const GITHUB_HEADERS = {
 // Repo detection
 // ---------------------------------------------------------------------------
 
+const projectDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd()
+
 function detectRepoFromGit(): string | null {
   try {
-    const url = execSync("git remote get-url origin", { encoding: "utf-8" }).trim()
+    const url = execSync("git remote get-url origin", { cwd: projectDir, encoding: "utf-8" }).trim()
     // Handle SSH: git@github.com:owner/repo.git
     const sshMatch = url.match(/github\.com[:/](.+?)(?:\.git)?$/)
     if (sshMatch) return sshMatch[1] ?? null
@@ -99,12 +97,12 @@ const REPOS = getRepos()
 // ---------------------------------------------------------------------------
 //
 // Lives under XDG_DATA_HOME, never cwd — see cursor-store.ts for why. A
-// pre-existing `.beads/github-cursor.json` in the current cwd (the old
+// pre-existing `.beads/github-cursor.json` in the project (the old
 // location) is adopted once, then removed; there is no ancestor walk.
 
 const cursorStore = openGitHubCursorStore({
   stateDir: dirname(resolveGitHubCursorPath()),
-  legacyPath: defaultLegacyGitHubCursorPath(),
+  legacyPath: defaultLegacyGitHubCursorPath(projectDir),
 })
 const CURSOR_PATH = cursorStore.path
 const cursorState = cursorStore.state

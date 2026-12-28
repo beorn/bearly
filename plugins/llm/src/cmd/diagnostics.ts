@@ -199,7 +199,7 @@ export async function runDiagnostics(): Promise<void> {
     // place is the exact silence this bead exists to remove.
     console.error(
       `No ab-pro.jsonl entries found — ${populationLine(0, fleet)}. ` +
-        `Run \`bun llm pro <question>\` to start collecting data.`,
+        `Run \`bun --no-env-file llm pro <question>\` to start collecting data.`,
     )
     if (isJsonMode()) {
       emitJson({ status: "empty", speed: [], failureRate: [], costDist: [], fleetFailureRate: [], population: fleet })

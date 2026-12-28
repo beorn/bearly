@@ -156,7 +156,7 @@ export async function runDeep(options: {
         model: deepModel.displayName,
         provider: deepModel.provider,
         topic,
-        recoverCommand: `bun llm recover ${response.responseId}`,
+        recoverCommand: `bun --no-env-file llm recover ${response.responseId}`,
       })
       return
     }

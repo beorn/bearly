@@ -31,7 +31,7 @@ claude --dangerously-load-development-channels server:github
 - **GitHub REST API** polled for repo events, workflow runs, and PR activity
 - **MCP channels** push notifications into Claude Code's context as `<channel>` tags
 - **Cursor persistence** in `$XDG_DATA_HOME/bearly/github-cursor.json` (falls back to `~/.local/share/bearly/`) — only new events delivered, never in the project checkout. A one-time-only `.beads/github-cursor.json` from before this moved is adopted and removed on first run.
-- **Auto-detect repo** from git remote URL in cwd
+- **Auto-detect repo** from the project's git remote URL
 - **Token resolution**: `GITHUB_TOKEN` env var, then `gh auth token`
 
 ## Events monitored
@@ -67,7 +67,7 @@ Once installed, use `/github` in Claude Code:
 
 ```bash
 # CLI args
-bun server.ts --repos beorn/km,beorn/bearly --poll-interval 30 --events push,workflow_run,pull_request,issues
+bun --no-env-file server.ts --repos beorn/km,beorn/bearly --poll-interval 30 --events push,workflow_run,pull_request,issues
 
 # Environment
 GITHUB_REPOS=beorn/km GITHUB_POLL_INTERVAL=30 GITHUB_EVENTS=push,workflow_run

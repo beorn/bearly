@@ -70,6 +70,40 @@ const realState: GitHubCursorState = {
   },
 }
 
+test("the GitHub launcher starts in the plugin and keeps the project for git and legacy cursors", () => {
+  const { repo } = fixture("launch")
+  const plugin = join(dirname(repo), "plugin dir")
+  mkdirSync(plugin)
+  writeFileSync(join(repo, "bunfig.toml"), 'preload = ["./check.ts"]\n')
+  writeFileSync(join(repo, "check.ts"), 'console.log("project preload")')
+  for (const dir of [repo, plugin]) writeFileSync(join(dir, ".env"), "TEST_LOCAL_SETTING=loaded\n")
+  writeFileSync(
+    join(plugin, "server.ts"),
+    "console.log(JSON.stringify([process.cwd(), process.env.CLAUDE_PROJECT_DIR, process.env.TEST_LOCAL_SETTING]))",
+  )
+  // Run the real interpreter for the stand-in server, without installing dependencies.
+  writeFileSync(
+    join(plugin, "bun"),
+    '#!/bin/sh\nfor arg do [ "$arg" = install ] && exit 0; done\nexec "$REAL_BUN" "$@"\n',
+    { mode: 0o755 },
+  )
+  const { command, args } = JSON.parse(readFileSync(new URL("../.mcp.json", import.meta.url), "utf8")).mcpServers.github
+  const output = execFileSync(
+    command,
+    args.map((s: string) => s.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin)),
+    {
+      encoding: "utf8",
+      cwd: repo,
+      env: {
+        HOME: dirname(repo),
+        PATH: `${plugin}:${process.env.PATH}`,
+        REAL_BUN: execFileSync("which", ["bun"], { encoding: "utf8" }).trim(),
+      },
+    },
+  )
+  expect(output.trim()).toBe(JSON.stringify([plugin, repo, null]))
+})
+
 describe("GitHub cursor store — landmine regression", () => {
   test("importing the module creates nothing on disk", () => {
     // This assertion runs AFTER the top-of-file `import ... from "../cursor-store.ts"`
