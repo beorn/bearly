@@ -34,6 +34,7 @@ import { dirname, join, resolve } from "node:path"
 import { safeRemoveSync } from "removely"
 import { afterEach, describe, expect, test } from "vitest"
 
+import manifest from "../.mcp.json" with { type: "json" }
 import {
   defaultLegacyGitHubCursorPath,
   openGitHubCursorStore,
@@ -87,10 +88,10 @@ test("the GitHub launcher starts in the plugin and keeps the project for git and
     '#!/bin/sh\nfor arg do [ "$arg" = install ] && exit 0; done\nexec "$REAL_BUN" "$@"\n',
     { mode: 0o755 },
   )
-  const { command, args } = JSON.parse(readFileSync(new URL("../.mcp.json", import.meta.url), "utf8")).mcpServers.github
+  const { command, args } = manifest.mcpServers.github
   const output = execFileSync(
     command,
-    args.map((s: string) => s.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin)),
+    args.map((s) => s.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin)),
     {
       encoding: "utf8",
       cwd: repo,
