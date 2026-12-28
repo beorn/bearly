@@ -1264,7 +1264,7 @@ export async function runProDual(options: {
     const verdict = dualPro.evaluatePromotion(updatedBoard, cfg.mainstays[0], cfg.splitTestPool)
     if (verdict.shouldOfferPromotion && verdict.challenger) {
       console.error(
-        `\n🏆 Promotion candidate: ${verdict.challenger.model} (${verdict.reason}). Run \`bun llm pro --promote-review\`.`,
+        `\n🏆 Promotion candidate: ${verdict.challenger.model} (${verdict.reason}). Run \`bun --no-env-file llm pro --promote-review\`.`,
       )
     }
   } catch {

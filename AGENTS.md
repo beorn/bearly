@@ -46,7 +46,7 @@ These live in `tools/` and run from source. They will eventually become independ
 | Tool             | Description                                                                                      | Entry Point                          |
 | ---------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | `refactor`       | Batch rename, replace, API migration                                                             | `bun tools/refactor.ts`              |
-| `llm`            | Multi-LLM research, consensus, deep research                                                     | `bun tools/llm.ts`                   |
+| `llm`            | Multi-LLM research, consensus, deep research                                                     | `bun --no-env-file tools/llm.ts`                   |
 | `recall`         | Session history search, LLM synthesis                                                            | `bun tools/recall.ts`                |
 | ~~`tty`~~        | ~~TTY testing MCP server~~ — **folded into `termless mcp`** (see note below)                     | `termless mcp` (via `@termless/cli`) |
 | `worktree`       | Git worktree management with submodules — **now lives in km/tools/worktree.ts** (see note below) | `bun tools/worktree.ts` (km root)    |

@@ -259,7 +259,7 @@ export async function queryOpenAIDeepResearch(options: DeepResearchOptions): Pro
         ...completionFacts(initialResponse),
         appliedMaxOutputTokens: maxOutputTokens,
       })
-      log.info?.(`Response ID: ${responseId} (recoverable with 'bun llm recover')`)
+      log.info?.(`Response ID: ${responseId} (recoverable with 'bun --no-env-file llm recover')`)
     }
 
     if (options.fireAndForget) {
@@ -275,7 +275,7 @@ export async function queryOpenAIDeepResearch(options: DeepResearchOptions): Pro
         if (partialPath && content) appendPartial(partialPath, content)
       } else {
         console.error(`\n🔥 Fire-and-forget: response ID persisted. Recover later with:`)
-        console.error(`   bun llm recover ${responseId}\n`)
+        console.error(`   bun --no-env-file llm recover ${responseId}\n`)
       }
       return {
         model,
@@ -460,7 +460,7 @@ export async function queryOpenAIBackground(options: BackgroundQueryOptions): Pr
         ...completionFacts(initialResponse),
         appliedMaxOutputTokens: maxOutputTokens,
       })
-      log.info?.(`Response ID: ${responseId} (recoverable with 'bun llm recover')`)
+      log.info?.(`Response ID: ${responseId} (recoverable with 'bun --no-env-file llm recover')`)
     }
 
     if (options.fireAndForget) {
@@ -476,7 +476,7 @@ export async function queryOpenAIBackground(options: BackgroundQueryOptions): Pr
         if (partialPath && content) appendPartial(partialPath, content)
       } else {
         console.error(`\n🔥 Fire-and-forget: response ID persisted. Recover later with:`)
-        console.error(`   bun llm recover ${responseId}\n`)
+        console.error(`   bun --no-env-file llm recover ${responseId}\n`)
       }
       return {
         model,

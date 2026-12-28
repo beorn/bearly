@@ -72,6 +72,12 @@ function resetGenerateTextToOk() {
 }
 
 describe("cli-single-fire", () => {
+  it("shows a Bun invocation that skips local environment files", async () => {
+    const { stdout } = makeTestEnv()
+    expect((await runCli(["--help"])).exited).toBe(0)
+    expect(stdout.join("\n")).toContain("bun --no-env-file llm pro --json")
+  })
+
   it.each([false, true])(
     "history judging excludes stopped opinions and stopped judges (judge stopped: %s)",
     async (stoppedJudge) => {

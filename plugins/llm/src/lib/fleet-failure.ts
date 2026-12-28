@@ -285,6 +285,6 @@ export function formatFleetWarning(row: FleetFailureRow, report: FleetFailureRep
   return (
     `⚠️  mainstay "${row.model}" failed ${pct}% of its last ${row.calls} calls ` +
     `across the fleet (${report.filesRead} of ${report.filesFound} logs, ${report.windowDays}d window${freshness}). ` +
-    `Check \`bun llm pro --diagnostics\` before trusting this leg.`
+    `Check \`bun --no-env-file llm pro --diagnostics\` before trusting this leg.`
   )
 }

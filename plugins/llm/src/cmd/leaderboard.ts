@@ -24,7 +24,7 @@ export async function runLeaderboard(opts: { rankByCost?: boolean } = {}): Promi
   const cfg = await dualPro.loadConfig()
   const entries = await dualPro.readAbProLog()
   if (entries.length === 0) {
-    console.error("No ab-pro.jsonl entries yet. Run `bun llm pro <question>` to start collecting data.")
+    console.error("No ab-pro.jsonl entries yet. Run `bun --no-env-file llm pro <question>` to start collecting data.")
     if (isJsonMode()) emitJson({ rows: [], status: "empty" })
     return
   }
@@ -187,7 +187,7 @@ export async function runBacktest(opts: {
   const sample = dualPro.sampleBacktestEntries(entries, { size: sampleSize })
 
   if (sample.length === 0) {
-    console.error("No ab-pro.jsonl entries available for backtest. Run `bun llm pro <q>` first.")
+    console.error("No ab-pro.jsonl entries available for backtest. Run `bun --no-env-file llm pro <q>` first.")
     if (isJsonMode()) emitJson({ status: "empty", report: undefined })
     return
   }

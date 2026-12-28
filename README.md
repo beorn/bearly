@@ -57,8 +57,8 @@ absent from `marketplace.json`:
 Available via `bun tools/<tool>.ts`:
 
 ```bash
-bun tools/llm.ts ask "question"           # Ask other LLMs
-bun tools/llm.ts ask --deep "topic"       # Deep research with web search
+bun --no-env-file tools/llm.ts ask "question"           # Ask other LLMs
+bun --no-env-file tools/llm.ts ask --deep "topic"       # Deep research with web search
 bun tools/refactor.ts --help              # Batch refactoring CLI
 ```
 

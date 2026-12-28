@@ -453,7 +453,7 @@ function classifyDispatchFailure(
     const rendered = target.modelId
       ? replacement
         ? `Model "${target.modelId}" is unavailable or renamed; replace it with "${replacement}" in dual-pro-config.json.`
-        : `Model "${target.modelId}" is unavailable or renamed; run "bun llm pro --discover-models" and update dual-pro-config.json.`
+        : `Model "${target.modelId}" is unavailable or renamed; run "bun --no-env-file llm pro --discover-models" and update dual-pro-config.json.`
       : `${target.provider} rejected the model id (renamed or unavailable). Run \`llm quota\` for live providers; the registry is plugins/llm/src/lib/types.ts.`
     return {
       kind: "model-unavailable",

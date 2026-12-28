@@ -103,7 +103,7 @@ export function discoveryVerdict(
   if (artifact === null) {
     return {
       status: "not-checked",
-      message: `Model discovery was NOT CHECKED: ${NEW_MODELS_FILE} is missing or unreadable. Run \`bun llm update-pricing\` to write it, then re-run discovery.`,
+      message: `Model discovery was NOT CHECKED: ${NEW_MODELS_FILE} is missing or unreadable. Run \`bun --no-env-file llm update-pricing\` to write it, then re-run discovery.`,
       exitCode: 3,
     }
   }
