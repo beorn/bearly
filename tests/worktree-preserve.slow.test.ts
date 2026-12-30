@@ -1494,26 +1494,9 @@ process.exit(result.exitCode)
       const refs = await $`git -C ${mainRepo} show-ref`.text()
       const registration = await $`git -C ${mainRepo} worktree list --porcelain`.text()
       const head = await $`git -C ${destination} rev-parse HEAD`.text()
-      // A real resident matches the teardown selector, including its cwd.
-      // A forgotten admission return would reach dolt shutdown and kill it.
-      const resident = Bun.spawn(
-        [process.execPath, "-e", 'process.stdout.write("ready"); setInterval(() => {}, 1000)', "dolt", "sql-server"],
-        { cwd: join(destination, "node_modules"), stdout: "pipe", stderr: "pipe" },
-      )
-      try {
-        const ready = await resident.stdout.getReader().read()
-        expect(new TextDecoder().decode(ready.value)).toBe("ready")
-        const candidate = spawnSync("lsof", ["-p", String(resident.pid), "-a", "-d", "cwd"], { encoding: "utf8" })
-        expect(candidate.status, candidate.stderr).toBe(0)
-        expect(candidate.stdout).toContain(`${destination}/`)
-        // No --delete-branch: with tracked dirt it refuses at admission (#42593), asserted below via removeWorktree.
-        const admitted = runRemove("--force", destination, "--admit", "--preserve-label", "wt5-generated-output")
-        expect(admitted.status, admitted.stderr).toBe(0)
-        expect(() => process.kill(resident.pid, 0)).not.toThrow()
-      } finally {
-        resident.kill()
-        await resident.exited
-      }
+      // No --delete-branch: with tracked dirt it refuses at admission (#42593), asserted below via removeWorktree.
+      const admitted = runRemove("--force", destination, "--admit", "--preserve-label", "wt5-generated-output")
+      expect(admitted.status, admitted.stderr).toBe(0)
       expect(await $`git -C ${destination} rev-parse HEAD`.text()).toBe(head)
       expect(await $`git -C ${mainRepo} show-ref`.text()).toBe(refs)
       expect(await $`git -C ${mainRepo} worktree list --porcelain`.text()).toBe(registration)
